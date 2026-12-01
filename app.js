@@ -439,59 +439,69 @@ async function exportItems(btn, names, rsp, L, A, rev, BL, M) {
 }
 
 // ===== ต้องส่งวันนี้: ออเดอร์ที่ขนส่งยังไม่รับ (ตามไฟล์คำสั่งซื้อล่าสุด) → สินค้าจริงที่ต้องหยิบ → สต็อกเหลือหลังส่ง · ไว้ให้ทีมนับของ =====
-// ===== ต้องส่งวันนี้: นับเฉพาะ "รอขนส่งเข้ารับ" (กดจัดเตรียมการจัดส่งแล้ว = แพ็กแล้ว ของออกจากชั้นแล้ว) =====
-// รอจัดส่ง = ยังไม่เตรียมของ แสดงแค่จำนวนออเดอร์ในการ์ด · 2 ตาราง ซ้าย = สินค้าจริง (ไว้นับสต็อก) · ขวา = ตะกร้า / ตัวเลือก (กี่ชุด)
+// ===== ต้องส่งวันนี้: ออเดอร์ที่แพ็กแล้ว (กดจัดเตรียมการจัดส่ง) แบ่ง รอบ 1 / รอบ 2 ตามรอบที่อัปไฟล์ + รวม 2 รอบ (SQL 14) =====
+// รอบ 1 = กดจัดส่งก่อน/ตอนอัปไฟล์รอบแรกของวัน (+ ค้างจากวันก่อน) · รอบ 2 = กดจัดส่งหลังจากนั้น · ที่ขนส่งรับไปแล้ววันนี้ยังนับในรอบของมัน
+// ซ้าย = สินค้าจริง (ไว้นับสต็อก) · ขวา = ตะกร้า / ตัวเลือก (กี่ชุด)
 async function pageToday(el) {
   const tok = ROUTE_TOK;
-  const [T, TS, ST, U] = await Promise.all([sel('v_to_ship', false), sel('v_to_ship_sets', false), sel('v_stock', false), DB.select('uploads', 'uploaded_at', q => q.eq('kind', 'orders').order('uploaded_at', { ascending: false }).limit(1)).catch(() => [])]);
+  const [T, TS, ST, RD, U] = await Promise.all([sel('v_to_ship', false), sel('v_to_ship_sets', false), sel('v_stock', false),
+    DB.select('v_ship_rounds', '*', q => q.order('uploaded_at', { ascending: true })).catch(() => []),
+    DB.select('uploads', 'uploaded_at', q => q.eq('kind', 'orders').order('uploaded_at', { ascending: false }).limit(1)).catch(() => [])]);
   if (stale(tok)) return;
-  const ords = rows => new Set(rows.map(r => r.order_id)).size;
-  const cur = T.filter(r => r.in_last && r.rts), old = T.filter(r => !r.in_last && r.rts), waitO = ords(T.filter(r => r.in_last && !r.rts));
+  const ords = rows => new Set(rows.map(r => r.order_id)).size, hmOf = t => new Date(t).toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' });
+  const cur = T.filter(r => +r.round > 0 && !r.stale), old = T.filter(r => r.stale), r1 = cur.filter(r => +r.round === 1), r2 = cur.filter(r => +r.round === 2);
+  const waitO = ords(T.filter(r => +r.round === 0));
+  // รอบอัปไฟล์วันนี้: เวลาอัปล่าสุดของแต่ละรอบ (อัปครั้งที่ 3 ขึ้นไปนับรวมรอบ 2)
+  const rEnd = n => { const x = RD.filter(r => (n === 2 ? +r.round >= 2 : +r.round === n)).pop(); return x ? hmOf(x.uploaded_at) : null; };
+  const r1At = rEnd(1), r2At = rEnd(2), nRound = Math.min(2, Math.max(0, ...RD.map(r => +r.round)));
   const stock = Object.fromEntries(ST.map(r => [r.sku, r])), by = {};
-  cur.forEach(r => { by[r.item] = (by[r.item] || 0) + +r.pcs; });
-  const L = Object.entries(by).map(([k, t]) => { const st = stock[k], oh = st && st.counted ? +st.on_hand : null; return { k, name: st ? st.name : k, t, oh, after: oh == null ? null : oh - t }; })
+  cur.forEach(r => { const x = by[r.item] = by[r.item] || { r1: 0, r2: 0, sh: 0 }; x[+r.round === 1 ? 'r1' : 'r2'] += +r.pcs; if (r.shipped) x.sh += +r.pcs; });
+  // สต็อกก่อนส่ง = สต็อกตอนนี้ + ชิ้นของวันนี้ที่ขนส่งรับไปแล้ว (สต็อกตอนนี้หักไปแล้ว) · เหลือหลังส่ง = สต็อกก่อนส่ง − รวม 2 รอบ
+  const L = Object.entries(by).map(([k, x]) => { const st = stock[k], t = x.r1 + x.r2, before = st && st.counted ? +st.on_hand + x.sh : null; return { k, name: st ? st.name : k, ...x, t, before, after: before == null ? null : before - t }; })
     .sort((a, b) => b.t - a.t || (a.k < b.k ? -1 : 1));
-  const tot = L.reduce((a, x) => a + x.t, 0);
-  const short = L.filter(x => x.after != null && x.after < 0), noStock = L.filter(x => x.oh == null), pre = ords(cur.filter(r => r.pre));
-  const at = U[0] ? new Date(U[0].uploaded_at) : null, hm = at ? at.toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' }) : '', isToday = at && ymd(at) === ymd(new Date());
-  const atTxt = at ? (isToday ? `วันนี้ ${hm}` : `${dTh(ymd(at))} ${hm}`) : '—', fileTxt = at ? dLong(ymd(at)) + ' ' + hm : '—';
-  const oldD = old.map(r => r.d).filter(Boolean).sort();
-  const oldChip = old.length ? `<span class="ui-badge warn has-tip td-old" data-tip="${esc(`ออเดอร์ที่ไฟล์เก่าบอกว่ารอขนส่งเข้ารับ แต่ไม่อยู่ในไฟล์รอบล่าสุด สถานะอาจเปลี่ยนแล้ว (ส่งไปแล้ว / ยกเลิก)\nสั่งวันที่ ${dLong(oldD[0])}${oldD[0] !== oldD[oldD.length - 1] ? ' – ' + dLong(oldD[oldD.length - 1]) : ''}\nวิธีแก้: export ไฟล์คำสั่งซื้อที่ครอบคลุมวันที่สั่งนี้ แล้วอัปอีกครั้ง`)}">ค้างจากไฟล์เก่า ${fmt(ords(old))} ออเดอร์ · ไม่นับรวม</span>` : '';
-  const name = x => x.name && x.name !== x.k ? `<span class="pn ui-trunc">${esc(x.name)}</span><small class="ui-code">${esc(x.k)}</small>` : `<span class="pn ui-code">${esc(x.k)}</span>`;
+  const A = L.reduce((a, x) => ({ r1: a.r1 + x.r1, r2: a.r2 + x.r2, t: a.t + x.t }), { r1: 0, r2: 0, t: 0 });
+  const short = L.filter(x => x.after != null && x.after < 0), noStock = L.filter(x => x.before == null), pre = ords(cur.filter(r => r.pre));
+  const at = U[0] ? new Date(U[0].uploaded_at) : null, fileTxt = at ? dLong(ymd(at)) + ' ' + hmOf(at) : '—';
+  const roundsTxt = [r1At && `รอบ 1 อัป ${r1At}`, r2At && `รอบ 2 อัป ${r2At}`].filter(Boolean).join(' · ');
+  const oldChip = old.length ? `<span class="ui-badge warn has-tip td-old" data-tip="${esc('ออเดอร์ที่ไฟล์เก่าบอกว่ารอขนส่งเข้ารับ แต่ไม่มีในไฟล์ที่อัปวันนี้ สถานะอาจเปลี่ยนแล้ว (ส่งไปแล้ว / ยกเลิก)\nวิธีแก้: export ไฟล์คำสั่งซื้อที่ครอบคลุมวันที่สั่งของออเดอร์เหล่านี้ แล้วอัปอีกครั้ง')}">ค้างจากไฟล์เก่า ${fmt(ords(old))} ออเดอร์ · ไม่นับรวม</span>` : '';
+  const n0 = v => v ? fmt(v) : dash, mob = x => `<small class="td-mob">รอบ 1: ${fmt(x.r1)} · รอบ 2: ${fmt(x.r2)}</small>`;
+  const name = x => (x.name && x.name !== x.k ? `<span class="pn ui-trunc">${esc(x.name)}</span><small class="ui-code">${esc(x.k)}</small>` : `<span class="pn ui-code">${esc(x.k)}</span>`) + mob(x);
   // ตะกร้า (ชื่อสินค้าใน TikTok) → ตัวเลือกในตะกร้า · ชุด = จำนวนในไฟล์คำสั่งซื้อ
   const BK = {};
-  TS.filter(r => r.in_last && r.rts).forEach(r => { const b = BK[r.basket] = BK[r.basket] || { name: r.basket, o: new Set(), sets: 0, sk: {} };
-    const k = b.sk[r.sku] = b.sk[r.sku] || { sku: r.sku, v: r.variation, o: new Set(), sets: 0 };
-    [b, k].forEach(x => { x.o.add(r.order_id); x.sets += +r.sets; }); });
-  const BL = Object.values(BK).map(b => ({ ...b, sk: Object.values(b.sk).sort((x, y) => y.sets - x.sets || (x.sku < y.sku ? -1 : 1)) })).sort((x, y) => y.sets - x.sets || (x.name < y.name ? -1 : 1));
-  const setsTot = BL.reduce((a, b) => a + b.sets, 0);
-  const empty = `<div class="empty-note">ไม่มีออเดอร์รอขนส่งเข้ารับ ตามไฟล์คำสั่งซื้อที่อัปล่าสุด${at ? '' : ' (ยังไม่เคยอัปไฟล์คำสั่งซื้อ)'}</div>`;
+  TS.filter(r => +r.round > 0 && !r.stale).forEach(r => { const b = BK[r.basket] = BK[r.basket] || { name: r.basket, o: new Set(), r1: 0, r2: 0, sk: {} };
+    const k = b.sk[r.sku] = b.sk[r.sku] || { sku: r.sku, v: r.variation, o: new Set(), r1: 0, r2: 0 };
+    [b, k].forEach(x => { x.o.add(r.order_id); x[+r.round === 1 ? 'r1' : 'r2'] += +r.sets; }); });
+  const tot = x => x.r1 + x.r2;
+  const BL = Object.values(BK).map(b => ({ ...b, sk: Object.values(b.sk).sort((x, y) => tot(y) - tot(x) || (x.sku < y.sku ? -1 : 1)) })).sort((x, y) => tot(y) - tot(x) || (x.name < y.name ? -1 : 1));
+  const BT = BL.reduce((a, b) => ({ r1: a.r1 + b.r1, r2: a.r2 + b.r2 }), { r1: 0, r2: 0 });
+  const empty = `<div class="empty-note">ยังไม่มีออเดอร์ที่แพ็กวันนี้ ตามไฟล์คำสั่งซื้อที่อัป${RD.length ? 'วันนี้' : ' (วันนี้ยังไม่ได้อัปไฟล์คำสั่งซื้อ)'}</div>`;
+  const r1Tip = `กดจัดส่งก่อนหรือตอนอัปไฟล์รอบแรกของวัน${r1At ? ` (${r1At})` : ''}<br>รวมออเดอร์ค้างจากวันก่อนที่ขนส่งยังไม่รับ`, r2Tip = `กดจัดส่งหลังอัปไฟล์รอบแรก${r1At ? ` (${r1At})` : ''}<br>อัปไฟล์ครั้งที่ 3 ขึ้นไปก็นับรวมในรอบ 2`;
   const itemTbl = `<div class="wide"><table class="ui-table tbl prod td-tbl" data-no-sort data-no-page><thead><tr><th class="num">#</th><th class="l">สินค้าจริง</th>
-      <th class="num">ชิ้น ${tip('ชิ้นจริงจากออเดอร์ที่แพ็กแล้ว รอขนส่งมารับ<br>ชุดโปรแตกเป็นสินค้าในชุดแล้ว')}</th>
-      <th class="num">สต็อกตอนนี้ ${tip('ตั้งต้น + รับเข้า − ส่งออกแล้ว · ยังไม่หักออเดอร์ที่รอขนส่งเข้ารับ')}</th><th class="num">เหลือหลังส่ง ${tip('สต็อกตอนนี้ − ชิ้นที่รอขนส่งเข้ารับ<br>= ของบนชั้นที่ควรนับได้ (ของที่แพ็กแล้วออกจากชั้นไปแล้ว)')}</th><th class="num print-only">นับได้</th></tr></thead><tbody>
-      ${L.map((x, i) => `<tr><td class="num ui-muted">${i + 1}</td><td class="l">${name(x)}</td><td class="num"><b>${fmt(x.t)}</b></td>
-        <td class="num">${x.oh == null ? `<a href="#stock" class="ui-muted has-tip" data-tip="ยังไม่ได้กรอกสต็อกตั้งต้น · กดเพื่อไปหน้าสต็อก">ยังไม่ตั้ง</a>` : fmt(x.oh)}</td>
+      <th class="num">รอบ 1 ${tip(r1Tip)}</th><th class="num">รอบ 2 ${tip(r2Tip)}</th><th class="num td-sum">รวม ${tip('รอบ 1 + รอบ 2 (ชิ้นจริง ชุดโปรแตกแล้ว)')}</th>
+      <th class="num">สต็อกก่อนส่ง ${tip('สต็อกก่อนแพ็กของวันนี้<br>= ตั้งต้น + รับเข้า − ส่งออกแล้ว (ไม่นับที่ส่งวันนี้)')}</th><th class="num">เหลือหลังส่ง ${tip('สต็อกก่อนส่ง − รวม 2 รอบ<br>= ของบนชั้นที่ควรนับได้ หลังแพ็กครบ')}</th><th class="num print-only">นับได้</th></tr></thead><tbody>
+      ${L.map((x, i) => `<tr><td class="num ui-muted">${i + 1}</td><td class="l">${name(x)}</td><td class="num">${n0(x.r1)}</td><td class="num">${n0(x.r2)}</td><td class="num td-sum"><b>${fmt(x.t)}</b></td>
+        <td class="num">${x.before == null ? `<a href="#stock" class="ui-muted has-tip" data-tip="ยังไม่ได้กรอกสต็อกตั้งต้น · กดเพื่อไปหน้าสต็อก">ยังไม่ตั้ง</a>` : fmt(x.before)}</td>
         <td class="num">${x.after == null ? dash : x.after < 0 ? `<span class="ui-chip dn">ขาด ${fmt(-x.after)}</span>` : `<b>${fmt(x.after)}</b>`}</td><td class="num print-only"></td></tr>`).join('')}
-      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(L.length)} รายการ</td><td class="num">${fmt(tot)}</td><td></td><td></td><td class="print-only"></td></tr></tfoot></table></div>`;
-  const nums = x => `<td class="num">${fmt(x.o.size)}</td><td class="num"><b>${fmt(x.sets)}</b></td>`;
+      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(L.length)} รายการ</td><td class="num">${fmt(A.r1)}</td><td class="num">${fmt(A.r2)}</td><td class="num td-sum">${fmt(A.t)}</td><td></td><td></td><td class="print-only"></td></tr></tfoot></table></div>`;
+  const nums = x => `<td class="num">${fmt(x.o.size)}</td><td class="num">${n0(x.r1)}</td><td class="num">${n0(x.r2)}</td><td class="num td-sum"><b>${fmt(tot(x))}</b></td>`;
   const bkTbl = `<div class="wide"><table class="ui-table tbl prod td-bk" data-no-sort data-no-page><thead><tr><th class="num">#</th><th class="l">ตะกร้า / ตัวเลือก ${tip('ตะกร้า = สินค้าที่ลงขายใน TikTok<br>ตะกร้าที่มีหลายตัวเลือก แสดงแต่ละตัวเลือกต่อท้าย (ชื่อจากช่อง Variation · รหัสคือ Seller SKU)')}</th>
-      <th class="num">ออเดอร์</th><th class="num">ชุด ${tip('จำนวนตามไฟล์คำสั่งซื้อ (Quantity)<br>ตะกร้าโปรนับเป็นชุด เช่น ซื้อ 3 แถม 1 = 1 ชุด')}</th></tr></thead><tbody>
-      ${BL.map((b, i) => `<tr class="bk-row"><td class="num ui-muted">${i + 1}</td><td class="l"><span class="pn ui-trunc"><b>${esc(b.name)}</b></span>${b.sk.length === 1 ? `<small class="ui-code">${esc(b.sk[0].sku)}</small>` : `<small class="ui-muted">${b.sk.length} ตัวเลือก</small>`}</td>${nums(b)}</tr>`
-        + (b.sk.length > 1 ? b.sk.map(k => `<tr class="bk-sub"><td></td><td class="l"><span class="pn ui-trunc">${esc(k.v || k.sku)}</span>${k.v ? `<small class="ui-code">${esc(k.sku)}</small>` : ''}</td>${nums(k)}</tr>`).join('') : '')).join('')}
-      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(BL.length)} ตะกร้า</td><td class="num">${fmt(ords(cur))}</td><td class="num">${fmt(setsTot)}</td></tr></tfoot></table></div>`;
+      <th class="num">ออเดอร์</th><th class="num">รอบ 1 ${tip(r1Tip + '<br>นับเป็นชุด (ตะกร้าโปร 1 ชุด = 1)')}</th><th class="num">รอบ 2 ${tip(r2Tip + '<br>นับเป็นชุด (ตะกร้าโปร 1 ชุด = 1)')}</th><th class="num td-sum">รวม ${tip('รอบ 1 + รอบ 2 (ชุด)')}</th></tr></thead><tbody>
+      ${BL.map((b, i) => `<tr class="bk-row"><td class="num ui-muted">${i + 1}</td><td class="l"><span class="pn ui-trunc"><b>${esc(b.name)}</b></span>${b.sk.length === 1 ? `<small class="ui-code">${esc(b.sk[0].sku)}</small>` : `<small class="ui-muted">${b.sk.length} ตัวเลือก</small>`}${mob(b)}</td>${nums(b)}</tr>`
+        + (b.sk.length > 1 ? b.sk.map(k => `<tr class="bk-sub"><td></td><td class="l"><span class="pn ui-trunc">${esc(k.v || k.sku)}</span>${k.v ? `<small class="ui-code">${esc(k.sku)}</small>` : ''}${mob(k)}</td>${nums(k)}</tr>`).join('') : '')).join('')}
+      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(BL.length)} ตะกร้า</td><td class="num">${fmt(ords(cur))}</td><td class="num">${fmt(BT.r1)}</td><td class="num">${fmt(BT.r2)}</td><td class="num td-sum">${fmt(BT.r1 + BT.r2)}</td></tr></tfoot></table></div>`;
   el.innerHTML = `<section class="ui-metrics hero td-hero">
-      ${metric('ออเดอร์รอขนส่งเข้ารับ', fmt(ords(cur)), waitO ? `ยังไม่เตรียมของอีก ${fmt(waitO)} ออเดอร์ (ไม่นับ)` : 'ไม่มีออเดอร์ที่ยังไม่เตรียมของ', 'ออเดอร์ที่กดจัดเตรียมการจัดส่งแล้ว (มี RTS Time) แต่ขนส่งยังไม่มารับ (ยังไม่มี Shipped Time)<br>รอจัดส่ง = ยังไม่กดจัดเตรียมการจัดส่ง ยังไม่เตรียมของ จึงไม่นับในหน้านี้' + (pre ? `<br>ในนี้ Pre-order ${fmt(pre)} ออเดอร์` : ''))}
-      ${metric('ชิ้นรอขนส่งเข้ารับ', fmt(tot), `สินค้าจริง ${fmt(L.length)} รายการ · ${fmt(BL.length)} ตะกร้า`, 'นับเป็นชิ้นจริง ชุดโปรแตกเป็นสินค้าในชุดแล้ว')}
-      ${metric('สต็อกไม่พอ', short.length ? `<span style="color:var(--bad)">${fmt(short.length)}</span>` : '0', short.length ? 'รายการ เหลือหลังส่งติดลบ' : noStock.length ? `พอ · ยังไม่ตั้งสต็อก ${fmt(noStock.length)} รายการ` : 'พอทุกรายการ', 'สต็อกตอนนี้ − ชิ้นรอขนส่งเข้ารับ ติดลบ<br>นับเฉพาะสินค้าที่ตั้งสต็อกตั้งต้นแล้ว (หน้าสต็อก)')}
-      ${metric('ข้อมูลจากไฟล์', isToday || !at ? atTxt : `<span style="color:var(--warn)">${atTxt}</span>`, isToday ? 'ไฟล์คำสั่งซื้อที่อัปล่าสุด' : 'ยังไม่ได้อัปไฟล์ของวันนี้', 'ตัวเลขหน้านี้มาจากไฟล์คำสั่งซื้อที่อัปล่าสุด<br>ก่อนนับของ: export ไฟล์คำสั่งซื้อจาก Seller Center แล้วอัปที่เมนูอัปโหลด')}</section>
+      ${metric('ออเดอร์ที่แพ็กวันนี้', fmt(ords(cur)), `รอบ 1: ${fmt(ords(r1))} · รอบ 2: ${fmt(ords(r2))}${waitO ? ` · ยังไม่เตรียม: ${fmt(waitO)}` : ''}`, 'ออเดอร์ที่กดจัดเตรียมการจัดส่งแล้ว (มี RTS Time) วันนี้ รวมที่ขนส่งรับไปแล้ว<br>' + r1Tip.replace('กดจัดส่ง', 'รอบ 1 = กดจัดส่ง') + '<br>' + r2Tip.replace('กดจัดส่ง', 'รอบ 2 = กดจัดส่ง') + '<br>ยังไม่เตรียม = ยังไม่กดจัดเตรียมการจัดส่ง ไม่นับรวม' + (pre ? `<br>ในนี้ Pre-order ${fmt(pre)} ออเดอร์` : ''))}
+      ${metric('ชิ้นที่แพ็กวันนี้', fmt(A.t), `รอบ 1: ${fmt(A.r1)} · รอบ 2: ${fmt(A.r2)}`, 'นับเป็นชิ้นจริง ชุดโปรแตกเป็นสินค้าในชุดแล้ว')}
+      ${metric('สต็อกไม่พอ', short.length ? `<span style="color:var(--bad)">${fmt(short.length)}</span>` : '0', short.length ? 'รายการ เหลือหลังส่งติดลบ' : noStock.length ? `พอ · ยังไม่ตั้งสต็อก ${fmt(noStock.length)} รายการ` : 'พอทุกรายการ', 'สต็อกก่อนส่ง − รวม 2 รอบ ติดลบ<br>นับเฉพาะสินค้าที่ตั้งสต็อกตั้งต้นแล้ว (หน้าสต็อก)')}
+      ${metric('รอบอัปไฟล์วันนี้', nRound ? `รอบ ${nRound}` : `<span style="color:var(--warn)">ยังไม่อัป</span>`, nRound ? roundsTxt : `อัปล่าสุด ${fileTxt}`, 'นับรอบจากไฟล์คำสั่งซื้อที่อัปวันนี้<br>อัปหลายไฟล์ห่างกันไม่เกิน 30 นาที = รอบเดียวกัน<br>ก่อนนับของแต่ละรอบ: export ไฟล์คำสั่งซื้อจาก Seller Center แล้วอัปที่เมนูอัปโหลด')}</section>
     ${old.length ? `<div class="td-warn">${oldChip}</div>` : ''}
     <div class="td-grid">
-      <section class="panel td-panel td-p-item"><div class="panel-h"><h2>สินค้าจริง · ไว้นับสต็อก ${tip('แตกออเดอร์ที่รอขนส่งเข้ารับเป็นสินค้าจริง (ชุดโปรแตกเป็นสินค้าในชุดแล้ว)<br>สต็อกตอนนี้ = ตั้งต้น + รับเข้า − ส่งออกแล้ว (หน้าสต็อก)<br>เหลือหลังส่ง = ของบนชั้นที่ควรนับได้')}</h2>
+      <section class="panel td-panel td-p-item"><div class="panel-h"><h2>สินค้าจริง · ไว้นับสต็อก ${tip('แตกออเดอร์ที่แพ็กวันนี้เป็นสินค้าจริง (ชุดโปรแตกเป็นสินค้าในชุดแล้ว)<br>เหลือหลังส่ง = ของบนชั้นที่ควรนับได้ หลังแพ็กครบ 2 รอบ')}</h2>
         <span style="flex:1"></span><button type="button" class="btn td-print" data-p="item"${L.length ? '' : ' disabled'}>พิมพ์ใบนับ</button></div>
-        <div class="print-h">ใบนับสินค้า · รอขนส่งเข้ารับ ${fmt(ords(cur))} ออเดอร์ ${fmt(tot)} ชิ้น · ข้อมูลจากไฟล์ ${fileTxt}</div>${L.length ? itemTbl : empty}</section>
-      <section class="panel td-panel td-p-basket"><div class="panel-h"><h2>ตะกร้า / ตัวเลือก ${tip('แต่ละตะกร้า / ตัวเลือก แพ็กแล้วกี่ชุด รอขนส่งมารับ')}</h2>
+        <div class="print-h">ใบนับสินค้า · ${dLong(ymd(new Date()))} · ${fmt(ords(cur))} ออเดอร์ ${fmt(A.t)} ชิ้น (รอบ 1: ${fmt(A.r1)} · รอบ 2: ${fmt(A.r2)})${roundsTxt ? ' · ' + roundsTxt : ''}</div>${L.length ? itemTbl : empty}</section>
+      <section class="panel td-panel td-p-basket"><div class="panel-h"><h2>ตะกร้า / ตัวเลือก ${tip('แต่ละตะกร้า / ตัวเลือก แพ็กกี่ชุดในแต่ละรอบ')}</h2>
         <span style="flex:1"></span><button type="button" class="btn td-print" data-p="basket"${BL.length ? '' : ' disabled'}>พิมพ์</button></div>
-        <div class="print-h">รอขนส่งเข้ารับ ตามตะกร้า · ${fmt(ords(cur))} ออเดอร์ ${fmt(setsTot)} ชุด · ข้อมูลจากไฟล์ ${fileTxt}</div>${BL.length ? bkTbl : empty}</section>
+        <div class="print-h">ตะกร้า / ตัวเลือก · ${dLong(ymd(new Date()))} · ${fmt(ords(cur))} ออเดอร์ ${fmt(BT.r1 + BT.r2)} ชุด (รอบ 1: ${fmt(BT.r1)} · รอบ 2: ${fmt(BT.r2)})${roundsTxt ? ' · ' + roundsTxt : ''}</div>${BL.length ? bkTbl : empty}</section>
     </div>`;
   pinSoon();
   // พิมพ์ทีละตาราง: ตารางที่ไม่ได้กดพิมพ์จะถูกซ่อนตอนพิมพ์
@@ -573,7 +583,7 @@ async function route(quiet) {
   catch (e) { if (!stale(tok)) el.innerHTML = `<div class="panel empty-note" style="color:var(--bad)">โหลดไม่สำเร็จ: ${esc(e.message)}</div>`; }
 }
 // ===== เมนูซ้าย + แถบบน แบบ Deesay: โลโก้ + ชื่อรอง + ปุ่มย่อเมนู · การ์ดสถานะข้อมูลท้ายเมนู · ปุ่ม Updated ข้างชื่อหน้า =====
-const PAGE_SUB = { today: 'ออเดอร์ที่แพ็กแล้ว รอขนส่งเข้ารับ · สินค้า · สต็อกเหลือหลังส่ง', overview: 'ยอดขาย = ออเดอร์ที่ส่งสำเร็จ · นับตามวันที่สั่งซื้อ', creators: 'ยอดขายผ่าน Creator · ส่งสำเร็จ · กดชื่อเพื่อดูรายละเอียด', products: 'ของที่ออกจากคลัง · นับตามวันที่ส่ง',
+const PAGE_SUB = { today: 'ออเดอร์ที่แพ็กวันนี้ แบ่งรอบ 1 / รอบ 2 · สินค้า · สต็อกเหลือหลังส่ง', overview: 'ยอดขาย = ออเดอร์ที่ส่งสำเร็จ · นับตามวันที่สั่งซื้อ', creators: 'ยอดขายผ่าน Creator · ส่งสำเร็จ · กดชื่อเพื่อดูรายละเอียด', products: 'ของที่ออกจากคลัง · นับตามวันที่ส่ง',
   items: 'ยอดแยกรายสินค้า + เงินที่ได้รับจริง · สำหรับบัญชี', stock: 'คงเหลือ = ตั้งต้น + รับเข้า − ส่งออก · ราคา RSP', money: 'ตามรายงานรับเงิน · นับตามวันที่เงินเข้า', upload: 'ไฟล์คำสั่งซื้อ + รายงานรับเงิน จาก TikTok Seller Center' };
 const APP_NAME = (window.APP && APP.NAME) || 'ระบบวิเคราะห์ยอดขาย', APP_SUB = (window.APP && APP.SUBTITLE) || 'Sales & Marketing';
 document.title = APP_NAME;
