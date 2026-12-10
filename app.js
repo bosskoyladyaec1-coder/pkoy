@@ -1,6 +1,6 @@
 // app.js — หน้าวิเคราะห์ (อ่านจาก view ในฐานข้อมูล · หน้าเว็บแค่แสดง) · หน้า: ภาพรวม · Creator · สินค้าที่ส่ง · สต็อก · เงินเข้า · อัปโหลด
 // กฎที่ยกมาจากระบบต้นแบบ: ยอดเงินเต็มจำนวน ไม่มี ฿ · ⓘ ทุกตัวเลขบอกรวม / ไม่รวม · แถวรวมล่างสุด = ตัวเลขในแถบบน · สีเขียว / แดงใช้เมื่อหมายถึงดี / ไม่ดีเท่านั้น
-const PAGES = [['today', 'ต้องส่งวันนี้'], ['overview', 'ภาพรวม'], ['creators', 'Creator'], ['products', 'สินค้าที่ส่ง'], ['items', 'รายละเอียดออเดอร์'], ['stock', 'สต็อก'], ['money', 'เงินเข้า'], ['upload', 'อัปโหลด']];
+const PAGES = [['today', 'ออเดอร์ที่ต้องส่ง'], ['overview', 'ภาพรวม'], ['creators', 'Creator'], ['products', 'สินค้าที่ส่ง'], ['items', 'รายละเอียดออเดอร์'], ['stock', 'สต็อก'], ['money', 'เงินเข้า'], ['upload', 'อัปโหลด']];
 const fmt = v => (Math.round(+v || 0) || 0).toLocaleString('en-US');   // || 0 กัน "-0"
 const fmt1 = v => (+v || 0).toLocaleString('en-US', { maximumFractionDigits: 1 });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -134,7 +134,7 @@ function redrawSoon() {   // ข้อมูลใหม่มาถึง → �
 }
 // โหลดข้อมูลของหน้าอื่นรอไว้ (ช่วงวันที่เดียวกัน) ตอนเครื่องว่าง → สลับหน้าแล้วขึ้นทันที
 const PAGE_VIEWS = { overview: ['v_sales_daily', 'v_basket_daily', 'v_item_sales_daily', 'v_status_daily'], creators: ['v_creator_daily', 'v_creator_status_daily'], products: ['v_ship_daily', 'v_ship_items_daily'], items: ['v_item_sales_daily', 'v_sales_daily'], money: ['v_settlement_daily'] };
-const SHARED_VIEWS = ['v_to_ship', 'v_to_ship_sets', 'v_item_names', 'v_stock', 'products'];
+const SHARED_VIEWS = ['v_item_names', 'v_stock', 'products'];
 function prefetch() {
   const jobs = [...new Set(Object.values(PAGE_VIEWS).flat())].map(v => [v, true]).concat(SHARED_VIEWS.map(v => [v, false])).filter(([v, r]) => !CACHE.has(ckey(v, r)));
   const next = () => { const j = jobs.shift(); if (!j) return; sel(j[0], j[1]).catch(() => {}).finally(() => (window.requestIdleCallback || setTimeout)(next)); };
@@ -328,11 +328,16 @@ async function pageProducts(el) {
 const fmt2 = v => (+v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const METHOD = { 'ไม่ต้องแบ่ง': '', 'ตาม RSP': 'good', 'หารเฉลี่ย': 'warn' };
 const SALE_STATES = ['ส่งสำเร็จ'];
-let IT = { page: 0, q: '', tab: 'basket' };
+let IT = { page: 0, q: '', tab: 'basket', st: 'all' };   // st = กรองสถานะในรายการออเดอร์ ('all' = ทุกสถานะ)
+// สถานะออเดอร์ (ตาม SQL 06) · ลำดับปุ่มกรอง + สีป้าย
+const ORDER_STATES = [['ส่งสำเร็จ', 'ok'], ['กำลังส่ง', 'go'], ['ยกเลิก', 'mute'], ['ตีกลับ', 'bad'], ['คืนสินค้า', 'warn'], ['ไม่ชำระเงิน', 'mute']];
+const ST_INFO = { 'ส่งสำเร็จ': 'ลูกค้าได้รับของแล้ว (Completed / Delivered)<br>= ยอดขาย ตัวเดียวกับการ์ดยอดขายด้านบน', 'กำลังส่ง': 'ยังไม่ถึงลูกค้า: รอจัดส่ง / รอขนส่งเข้ารับ / อยู่ระหว่างขนส่ง<br>ส่งถึงแล้วจะย้ายไป "ส่งสำเร็จ" เมื่ออัปไฟล์ใหม่',
+  'ยกเลิก': 'ยกเลิกโดยลูกค้า / ร้าน / ระบบ (ไม่ใช่ตีกลับ หรือไม่ชำระเงิน)', 'ตีกลับ': 'ยกเลิกเพราะจัดส่งไม่สำเร็จ / พัสดุเสียหาย / สูญหาย<br>(Cancel Reason ในไฟล์)', 'คืนสินค้า': 'ลูกค้าขอคืนสินค้า / คืนเงิน (Return / Refund)', 'ไม่ชำระเงิน': 'ลูกค้าไม่ชำระเงินภายในเวลาที่กำหนด' };
+const stBadge = (st, reason) => { const c = (ORDER_STATES.find(x => x[0] === st) || [, 'mute'])[1]; return `<span class="st-b st-${c}${reason ? ' has-tip' : ''}"${reason ? ` data-tip="${esc('เหตุผล: ' + reason)}"` : ''}>${esc(st || '—')}</span>`; };
 const IT_PER = 20;
 async function pageItems(el) {
   const tok = ROUTE_TOK;
-  const [S, T, N, PR, BM] = await Promise.all([sel('v_item_sales_daily'), sel('v_sales_daily'), sel('v_item_names', false), sel('products', false), sel('v_basket_money_daily')]);
+  const [S, T, N, PR, BM, SC] = await Promise.all([sel('v_item_sales_daily'), sel('v_sales_daily'), sel('v_item_names', false), sel('products', false), sel('v_basket_money_daily'), sel('v_order_state_daily').catch(() => [])]);
   if (stale(tok)) return;
   if (!T.length) return el.innerHTML = '<div class="panel empty-note">ยังไม่มียอดขายในช่วงนี้</div>';
   const names = Object.fromEntries(N.map(r => [r.item, r.name])), rsp = Object.fromEntries(PR.filter(r => +r.rsp > 0).map(r => [r.sku, +r.rsp]));
@@ -348,16 +353,30 @@ async function pageItems(el) {
   const wayTip = x => [x.pcs - x.avg - x.byRsp ? `ขายเดี่ยว ไม่ต้องแบ่ง ${fmt(x.pcs - x.avg - x.byRsp)} ชิ้น` : '', x.byRsp ? `อยู่ในชุดโปร แบ่งตาม RSP ${fmt(x.byRsp)} ชิ้น` : '', x.avg ? `อยู่ในชุดโปร หารเฉลี่ย ${fmt(x.avg)} ชิ้น (ยังไม่มี RSP ครบในชุด)` : ''].filter(Boolean).join('\n');
   const RECV_INFO = 'เงินที่ TikTok โอนเข้าจริงตามรายงานรับเงิน หักค่าธรรมเนียม / ค่าคอม Creator / คืนเงินลูกค้าแล้ว<br>รวมทุกออเดอร์ที่สั่งในช่วงนี้ รวมออเดอร์คืนสินค้า / ตีกลับ (มักติดลบ) = เงินที่ร้านได้จริง<br>ออเดอร์ที่มีหลายตะกร้า แบ่งเงินตามสัดส่วนยอดขายของแต่ละตะกร้า';
   pageActs().innerHTML = same ? '' : `<span class="ui-badge bad it-chk" data-tip="${esc(`แยกเป็นรายชิ้นแล้วรวมกลับ ${fmt2(A.amt)}\nยอดขาย ${fmt2(rev)}\nไม่ตรงกัน กรุณาแจ้งผู้ดูแลระบบ`)}">! รวมกลับไม่ตรงกับยอดขาย</span>`;
+  // ปุ่มกรองสถานะ (นับออเดอร์ในช่วงวันที่) · แสดงเฉพาะสถานะที่มี (ทั้งหมด / ส่งสำเร็จ แสดงเสมอ)
+  const stCnt = {}; SC.forEach(r => { stCnt[r.state] = (stCnt[r.state] || 0) + +r.orders; });
+  const stAll = Object.values(stCnt).reduce((a, b) => a + b, 0);
+  if (IT.st !== 'all' && !stCnt[IT.st]) IT.st = 'all';
+  const stBtns = [['all', 'ทั้งหมด', stAll], ...ORDER_STATES.map(([k]) => [k, k, stCnt[k] || 0]).filter(([k, , n]) => n || k === 'ส่งสำเร็จ')]
+    .map(([k, t, n]) => `<button type="button" data-s="${esc(k)}" aria-pressed="${IT.st === k}">${esc(t)} <span class="n">${fmt(n)}</span></button>`).join('');
+  // การ์ดแยกตามสถานะ: ยอดเงิน (ค่าสินค้าหลังส่วนลด ไม่รวมค่าส่ง) + ออเดอร์ + % ของออเดอร์ทั้งหมด · กดการ์ด = กรองรายการออเดอร์ด้านล่าง
+  const stAmt = {}; SC.forEach(r => { stAmt[r.state] = (stAmt[r.state] || 0) + (+r.revenue || 0); });
+  const stCards = ORDER_STATES.filter(([k]) => stCnt[k] || k === 'ส่งสำเร็จ').map(([k, c]) => `<button type="button" class="st-card st-${c}" data-s="${esc(k)}" aria-pressed="${IT.st === k}">
+      <span class="st-card-l"><i class="st-dot" aria-hidden="true"></i>${esc(k)} ${tip(ST_INFO[k] + '<br>ยอด = ค่าสินค้าหลังส่วนลด ไม่รวมค่าส่ง · นับตามวันที่สั่งซื้อ<br>กดการ์ดเพื่อดูรายการออเดอร์สถานะนี้')}</span>
+      <b class="st-card-v">${fmt2(stAmt[k] || 0)}</b><small class="st-card-s">${fmt(stCnt[k] || 0)} ออเดอร์${stAll ? ` · ${((stCnt[k] || 0) / stAll * 100).toFixed(1)}%` : ''}</small></button>`).join('');
+  const dlTip = () => `ออเดอร์${IT.st === 'all' ? 'ทุกสถานะ' : ' สถานะ "' + IT.st + '"'} ${rangeText(RANGE.from, RANGE.to)} (ตามปุ่มสถานะที่เลือก)\nชีต 1 รายละเอียด: 1 แถว = สินค้าจริง 1 ตัว + สถานะ + เงินได้รับจริงราย SKU\nชีต 2 สรุปรายตะกร้า · ชีต 3 สรุปรายสินค้า (เฉพาะส่งสำเร็จ)`;
   el.innerHTML = `<section class="ui-metrics hero">
       ${metric('ยอดขาย', fmt2(rev), `${fmt(ord)} ออเดอร์ส่งสำเร็จ`, 'SKU Subtotal After Discount (ยอดหลังส่วนลด ไม่รวมค่าส่ง) ตัวเดียวกับหน้าภาพรวม<br>' + SALE_INFO)}
       ${metric('ได้รับจริง', fmt2(M.received), M.sales_settled ? `จากยอดขายที่โอนแล้ว ${fmt2(M.sales_settled)}` : 'ยังไม่มีออเดอร์ที่โอนแล้ว', RECV_INFO)}
       ${metric('รอโอน', fmt2(M.sales_pending), `${fmt(M.orders_pending)} ออเดอร์ส่งสำเร็จแล้ว แต่ TikTok ยังไม่โอน`, 'ยอดขายของออเดอร์ที่ส่งสำเร็จแล้ว แต่ยังไม่มีในรายงานรับเงิน<br>อัปรายงานรับเงินรอบถัดไปแล้วจะย้ายไปอยู่ใน "ได้รับจริง"')}
       ${metric('ชิ้นที่ยังหารเฉลี่ย', fmt(A.avg), A.byRsp ? `ตาม RSP แล้ว ${fmt(A.byRsp)} ชิ้น` : 'ยังไม่มีราคา RSP', 'ชิ้นที่อยู่ในชุดโปรและยังไม่มี RSP ครบทุกตัวในชุด จึงแบ่งยอดแบบหารเฉลี่ยเท่ากันทุกชิ้น<br>กรอก RSP ที่หน้าสต็อกแล้ว ระบบแบ่งตามสัดส่วน RSP ให้เอง')}</section>
+    ${stAll ? `<section class="st-cards" aria-label="ยอดแยกตามสถานะ">${stCards}</section>` : ''}
     <section class="panel" id="itSum"><div class="panel-h"><h2>สรุปยอดขายและเงินที่ได้รับจริง ${tip(RECV_INFO)}</h2><span class="panel-sub">ออเดอร์ที่สั่งในช่วงนี้</span>
       <span style="flex:1"></span><div class="ui-presets" id="itTabs"><button type="button" data-t="basket">ตะกร้า</button><button type="button" data-t="item">สินค้าจริง</button></div></div><div class="wide" id="itSumBody"></div></section>
-    <section class="panel" id="itOrders"><div class="panel-h"><h2>รายการออเดอร์ ${tip('ออเดอร์ที่ส่งสำเร็จ แตกเป็นสินค้าจริง<br>ยอดของแต่ละบรรทัด (SKU) แบ่งให้สินค้าในชุด เศษสตางค์ไปรวมที่สินค้าตัวสุดท้าย รวมกลับเท่ายอดบรรทัดเสมอ<br>ได้รับจริง = เงินทั้งออเดอร์ตามรายงานรับเงิน')}</h2>
+    <section class="panel" id="itOrders"><div class="panel-h"><h2>รายการออเดอร์ ${tip('ทุกสถานะ แตกเป็นสินค้าจริง · กดปุ่มสถานะเพื่อกรอง<br>ยอดขายในการ์ดและตารางด้านบน นับเฉพาะ "ส่งสำเร็จ"<br>ยอดของแต่ละบรรทัด (SKU) แบ่งให้สินค้าในชุด เศษสตางค์ไปรวมที่สินค้าตัวสุดท้าย รวมกลับเท่ายอดบรรทัดเสมอ<br>ได้รับจริง = เงินทั้งออเดอร์ตามรายงานรับเงิน')}</h2>
       <span style="flex:1"></span><div class="form-row"><input type="search" id="itQ" placeholder="ค้นหาหมายเลขคำสั่งซื้อ" value="${esc(IT.q)}" style="width:230px"><button type="button" class="btn" id="itGo">ค้นหา</button>
-      <button type="button" class="btn pri it-dl" id="itDl" data-tip="${esc(`ออเดอร์ที่ส่งสำเร็จทั้งหมด ${rangeText(RANGE.from, RANGE.to)}\nชีต 1 รายละเอียด: 1 แถว = สินค้าจริง 1 ตัว + เงินได้รับจริงราย SKU\nชีต 2 สรุปรายตะกร้า · ชีต 3 สรุปรายสินค้า`)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>ดาวน์โหลด Excel</button></div></div><div id="itBody"><div class="ui-skel sk-box"></div></div></section>`;
+      <button type="button" class="btn pri it-dl" id="itDl" data-tip="${esc(dlTip())}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>ดาวน์โหลด Excel</button></div></div>
+      <div class="ui-presets it-st" id="itSt">${stBtns}</div><div id="itBody"><div class="ui-skel sk-box"></div></div></section>`;
   const sumBody = () => {
     if (IT.tab === 'item') return `<table class="ui-table tbl prod" data-no-sort data-no-page><thead><tr><th class="num">#</th><th class="l">สินค้าจริง</th><th class="num">ชิ้น</th><th class="num">ยอดหลังแบ่ง ${tip('ยอดของบรรทัดที่แบ่งให้สินค้าแต่ละตัวแล้ว รวมกันเท่ายอดขาย')}</th><th class="num">ราคาเฉลี่ย / ชิ้น ${tip('ยอดหลังแบ่ง ÷ ชิ้น')}</th><th class="num">RSP ${tip('ราคา RSP ต่อชิ้น ใช้แบ่งยอดชุดโปร (กรอกที่หน้าสต็อก)<br>ชี้ที่ช่องเพื่อดูว่าแบ่งยอดแบบไหนกี่ชิ้น')}</th></tr></thead><tbody>
       ${L.map(([k, x], i) => `<tr><td class="num ui-muted">${i + 1}</td><td class="l">${names[k] && names[k] !== k ? `<span class="pn ui-trunc">${esc(names[k])}</span><small class="ui-code">${esc(k)}</small>` : `<span class="pn ui-code">${esc(k)}</span><small>ยังไม่มีชื่อ</small>`}</td><td class="num">${fmt(x.pcs)}</td><td class="num">${fmt2(x.amt)}</td><td class="num">${fmt2(x.pcs ? x.amt / x.pcs : 0)}</td><td class="num"><span class="has-tip" data-tip="${esc(wayTip(x))}">${rsp[k] ? fmt2(rsp[k]) : '—'}</span>${x.avg ? '<i class="m-dot" aria-hidden="true"></i>' : ''}</td></tr>`).join('')}
@@ -371,26 +390,36 @@ async function pageItems(el) {
   const go = () => { IT.q = document.getElementById('itQ').value.trim(); IT.page = 0; drawOrders(names); };
   document.getElementById('itGo').onclick = go; document.getElementById('itQ').onkeydown = e => { if (e.key === 'Enter') go(); };
   document.getElementById('itDl').onclick = e => exportItems(e.currentTarget, names, rsp, L, A, rev, BL, M);
+  const pickSt = (st, scroll) => { IT.st = st; IT.page = 0;
+    document.querySelectorAll('#itSt button').forEach(x => x.setAttribute('aria-pressed', x.dataset.s === st));
+    document.querySelectorAll('.st-card').forEach(x => x.setAttribute('aria-pressed', x.dataset.s === st));
+    document.getElementById('itDl').dataset.tip = dlTip(); drawOrders(names);
+    if (scroll) document.getElementById('itOrders').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  document.querySelectorAll('#itSt button').forEach(b => b.onclick = () => pickSt(b.dataset.s));
+  document.querySelectorAll('.st-card').forEach(b => b.onclick = e => { pickSt(IT.st === b.dataset.s ? 'all' : b.dataset.s, IT.st !== b.dataset.s); });
   drawOrders(names);
 }
 async function drawOrders(names) {
   const tok = ROUTE_TOK, box = document.getElementById('itBody'); if (!box) return;
-  let q = DB.client.from('v_orders').select('order_id, d, state, creator, revenue', { count: 'exact' }).gte('d', RANGE.from).lte('d', RANGE.to).in('state', SALE_STATES);
+  let q = DB.client.from('v_orders').select('order_id, d, state, reason, creator, revenue', { count: 'exact' }).gte('d', RANGE.from).lte('d', RANGE.to);
+  if (IT.st !== 'all') q = q.eq('state', IT.st);
   if (IT.q) q = q.ilike('order_id', `%${IT.q}%`);
   const { data: O, count, error } = await q.order('d', { ascending: false }).order('order_id').range(IT.page * IT_PER, IT.page * IT_PER + IT_PER - 1);
   if (stale(tok)) return;
   if (error) return box.innerHTML = `<div class="empty-note" style="color:var(--bad)">โหลดไม่สำเร็จ: ${esc(error.message)}</div>`;
-  if (!O.length) return box.innerHTML = `<div class="empty-note">${IT.q ? 'ไม่พบหมายเลขคำสั่งซื้อนี้ในช่วงวันที่ที่เลือก' : 'ไม่มีออเดอร์ในช่วงนี้'}</div>`;
+  if (!O.length) return box.innerHTML = `<div class="empty-note">${IT.q ? `ไม่พบหมายเลขคำสั่งซื้อนี้ในช่วงวันที่ที่เลือก${IT.st === 'all' ? '' : ` (สถานะ "${esc(IT.st)}")`}` : 'ไม่มีออเดอร์ในช่วงนี้'}</div>`;
   const ids = O.map(o => o.order_id);
-  const [R, MO] = await Promise.all([DB.select('v_order_items', '*', x => x.in('order_id', ids).order('sku_id').order('line_no').order('k')), DB.select('v_order_money', '*', x => x.in('order_id', ids)).catch(() => [])]);
+  const items = v => DB.select(v, '*', x => x.in('order_id', ids).order('sku_id').order('line_no').order('k'));
+  const [R, MO] = await Promise.all([items('v_order_items_all').catch(() => items('v_order_items')), DB.select('v_order_money', '*', x => x.in('order_id', ids)).catch(() => [])]);
   if (stale(tok)) return;
   const money = Object.fromEntries(MO.map(m => [m.order_id, m])), pages = Math.ceil(count / IT_PER);
   const MTIP = { 'ไม่ต้องแบ่ง': 'SKU ชิ้นเดียว ไม่ต้องแบ่งยอด', 'ตาม RSP': 'ชุดโปร: แบ่งยอดตามสัดส่วน RSP', 'หารเฉลี่ย': 'ชุดโปร: หารเฉลี่ยเท่ากันทุกชิ้น (ยังไม่มี RSP ครบในชุด)' };
-  const recvCell = (o, n) => { const m = money[o.order_id]; if (!m) return `<td class="num" rowspan="${n}"><span class="ui-badge">รอโอน</span></td>`;
+  const recvCell = (o, n) => { const m = money[o.order_id];
+    if (!m) return `<td class="num" rowspan="${n}">${SALE_STATES.includes(o.state) ? '<span class="ui-badge">รอโอน</span>' : `<span class="ui-muted has-tip" data-tip="ไม่มีเงินเข้า-ออกในรายงานรับเงิน">${dash}</span>`}</td>`;
     return `<td class="num" rowspan="${n}"><b class="has-tip" data-tip="${esc(`${moneyLines(m)}\n\nยอดขาย ${fmt2(o.revenue)}\nเงินเข้าล่าสุด ${dLong(String(m.last_settled).slice(0, 10))}`)}">${fmt2(m.received)}</b></td>`; };
   box.innerHTML = `<div class="wide"><table class="ui-table tbl it-tbl" data-no-sort data-no-page><thead><tr><th class="l">คำสั่งซื้อ</th><th class="l">วันที่สั่ง</th><th class="l">Creator</th><th class="num">ได้รับจริง ${tip('เงินทั้งออเดอร์ที่ TikTok โอนเข้าจริง หักค่าธรรมเนียม / ค่าคอม Creator / คืนเงินแล้ว<br>ชี้ที่ตัวเลขเพื่อดูรายละเอียด · รอโอน = ยังไม่มีในรายงานรับเงิน')}</th><th class="l">SKU</th><th class="num">ชุด</th><th class="num">ยอด SKU</th><th class="l">สินค้าจริง</th><th class="num">ชิ้น</th><th class="num">ราคาต่อชิ้น</th><th class="num">ยอดหลังแบ่ง ${tip('ยอดของ SKU ที่แบ่งให้สินค้าแต่ละตัว รวมกันเท่ายอด SKU<br>ชี้ที่ตัวเลขเพื่อดูวิธีแบ่ง · จุดสีส้ม = หารเฉลี่ยเพราะยังไม่มี RSP')}</th></tr></thead><tbody>
-    ${O.map((o, oi) => { const items = R.filter(r => r.order_id === o.order_id), lines = [...new Set(items.map(r => r.sku_id + '|' + r.line_no))], n = items.length, cls = oi % 2 ? ' o-alt' : '';
-      const head = `<td class="l" rowspan="${n}"><span class="ui-code">${esc(o.order_id)}</span></td><td class="l" rowspan="${n}">${dTh(o.d)}</td><td class="l" rowspan="${n}">${o.creator ? esc(o.creator) : dash}</td>${recvCell(o, n)}`;
+    ${O.map((o, oi) => { const items = R.filter(r => r.order_id === o.order_id), lines = [...new Set(items.map(r => r.sku_id + '|' + r.line_no))], n = items.length, cls = (oi % 2 ? ' o-alt' : '') + (SALE_STATES.includes(o.state) ? '' : ' o-void');
+      const head = `<td class="l" rowspan="${n}"><span class="ui-code">${esc(o.order_id)}</span>${stBadge(o.state, o.reason)}</td><td class="l" rowspan="${n}">${dTh(o.d)}</td><td class="l" rowspan="${n}">${o.creator ? esc(o.creator) : dash}</td>${recvCell(o, n)}`;
       let first = true;
       return lines.map(key => { const g = items.filter(r => r.sku_id + '|' + r.line_no === key);
         return g.map((r, j) => { const tr = `<tr class="${first ? 'o-start' : ''}${cls}">${first ? head : ''}${j ? '' : `<td class="l" rowspan="${g.length}"><span class="ui-code">${esc(r.sku)}</span></td><td class="num" rowspan="${g.length}">${fmt(r.sets)}</td><td class="num" rowspan="${g.length}">${fmt2(r.line_amount)}</td>`}<td class="l"><span class="pn ui-trunc">${esc(names[r.item] || r.item)}</span><small class="ui-code">${esc(r.item)}</small></td><td class="num">${fmt(r.pcs)}</td><td class="num">${fmt2(r.amount / r.pcs)}</td><td class="num"><b class="has-tip" data-tip="${esc(MTIP[r.method] || r.method)}">${fmt2(r.amount)}</b>${r.method === 'หารเฉลี่ย' ? '<i class="m-dot" aria-hidden="true"></i>' : ''}</td></tr>`; first = false; return tr; }).join(''); }).join(''); }).join('')}
@@ -409,16 +438,20 @@ function moneyLines(x) {
 async function exportItems(btn, names, rsp, L, A, rev, BL, M) {
   const label = btn.innerHTML; btn.disabled = true; btn.textContent = 'กำลังเตรียมไฟล์…';
   try {
-    const [R, LM] = await Promise.all([DB.select('v_order_items', '*', q => inRange(q).order('d').order('order_id').order('sku_id').order('line_no').order('k')),
-      DB.select('v_line_money', 'order_id, sku_id, line_no, received, settled, last_settled', q => inRange(q).eq('is_sale', true)).catch(() => [])]);
+    const st = IT.st, byState = q => st === 'all' ? q : q.eq('state', st);
+    const items = v => DB.select(v, '*', q => byState(inRange(q)).order('d').order('order_id').order('sku_id').order('line_no').order('k'));
+    const [R, LM] = await Promise.all([items('v_order_items_all').catch(() => st === 'all' || SALE_STATES.includes(st) ? items('v_order_items') : Promise.reject(new Error('ต้องรัน SQL 16 ก่อน จึงดาวน์โหลดสถานะอื่นได้'))),
+      DB.select('v_line_money', 'order_id, sku_id, line_no, received, settled, last_settled', q => inRange(q)).catch(() => [])]);
     const lm = Object.fromEntries(LM.map(r => [r.order_id + '|' + r.sku_id + '|' + r.line_no, r]));
     const r2 = v => Math.round(v * 100) / 100;
     const detail = R.map(r => { const m = +r.k === 1 ? lm[r.order_id + '|' + r.sku_id + '|' + r.line_no] : null;
-      return { 'วันที่สั่ง': r.d, 'หมายเลขคำสั่งซื้อ': r.order_id, 'สถานะ': r.state, 'Creator': r.creator || '', 'SKU': r.sku, 'จำนวนชุด': +r.sets,
-        'ยอด SKU (หลังส่วนลด)': +r.k === 1 ? +r.line_amount : null, 'ได้รับจริง (SKU)': m && m.settled ? +m.received : null, 'วันที่เงินเข้า': m && m.settled ? String(m.last_settled).slice(0, 10) : (+r.k === 1 ? 'รอโอน' : ''),
+      const sale = r.is_sale == null ? SALE_STATES.includes(r.state) : !!r.is_sale;
+      return { 'วันที่สั่ง': r.d, 'หมายเลขคำสั่งซื้อ': r.order_id, 'สถานะ': r.state, 'นับเป็นยอดขาย': sale ? 'ใช่' : 'ไม่', 'เหตุผล': r.reason || '', 'Creator': r.creator || '', 'SKU': r.sku, 'จำนวนชุด': +r.sets,
+        'ยอด SKU (หลังส่วนลด)': +r.k === 1 ? +r.line_amount : null, 'ได้รับจริง (SKU)': m && m.settled ? +m.received : null, 'วันที่เงินเข้า': m && m.settled ? String(m.last_settled).slice(0, 10) : (+r.k === 1 && sale ? 'รอโอน' : ''),
         'รหัสสินค้าจริง': r.item, 'ชื่อสินค้า': names[r.item] || r.item, 'จำนวนชิ้น': +r.pcs, 'ราคาต่อชิ้น': r2(r.amount / r.pcs), 'ยอดหลังแบ่ง': +r.amount, 'วิธีแบ่ง': r.method }; });
-    const S = k => r2(detail.reduce((a, r) => a + (r[k] || 0), 0));
-    detail.push({}, { 'หมายเลขคำสั่งซื้อ': 'รวม', 'ยอด SKU (หลังส่วนลด)': S('ยอด SKU (หลังส่วนลด)'), 'ได้รับจริง (SKU)': S('ได้รับจริง (SKU)'), 'จำนวนชิ้น': S('จำนวนชิ้น'), 'ยอดหลังแบ่ง': S('ยอดหลังแบ่ง') });
+    const S = (k, f = () => true) => r2(detail.filter(f).reduce((a, r) => a + (r[k] || 0), 0)), sumRow = (t, f) => ({ 'หมายเลขคำสั่งซื้อ': t, 'ยอด SKU (หลังส่วนลด)': S('ยอด SKU (หลังส่วนลด)', f), 'ได้รับจริง (SKU)': S('ได้รับจริง (SKU)', f), 'จำนวนชิ้น': S('จำนวนชิ้น', f), 'ยอดหลังแบ่ง': S('ยอดหลังแบ่ง', f) });
+    const mixed = new Set(detail.map(r => r['นับเป็นยอดขาย'])).size > 1;
+    detail.push({}, sumRow(mixed ? 'รวมทุกสถานะ' : 'รวม'), ...(mixed ? [sumRow('รวมเฉพาะส่งสำเร็จ (= ยอดขาย)', r => r['นับเป็นยอดขาย'] === 'ใช่')] : []));
     const baskets = BL.map(([n, x]) => ({ 'ตะกร้า': n, 'ออเดอร์': x.orders, 'ยอดขาย': r2(x.sales), 'ยอดขายที่โอนแล้ว': r2(x.sales_settled), 'ได้รับจริง': r2(x.received),
       'ค่าสินค้า (รายงานรับเงิน)': r2(x.subtotal), 'คืนเงินลูกค้า': r2(x.refund), 'ค่าธรรมเนียมทั้งหมด': r2(x.fees), 'ในนี้ค่าคอม Creator': r2(x.commission), 'เงินชดเชย / ปรับยอด': r2(x.received - x.subtotal - x.refund - x.fees), 'รอโอน': r2(x.sales_pending) }));
     baskets.push({}, { 'ตะกร้า': 'รวม', 'ออเดอร์': M.orders, 'ยอดขาย': r2(M.sales), 'ยอดขายที่โอนแล้ว': r2(M.sales_settled), 'ได้รับจริง': r2(M.received), 'ค่าสินค้า (รายงานรับเงิน)': r2(M.subtotal), 'คืนเงินลูกค้า': r2(M.refund), 'ค่าธรรมเนียมทั้งหมด': r2(M.fees), 'ในนี้ค่าคอม Creator': r2(M.commission), 'เงินชดเชย / ปรับยอด': r2(M.received - M.subtotal - M.refund - M.fees), 'รอโอน': r2(M.sales_pending) },
@@ -430,80 +463,114 @@ async function exportItems(btn, names, rsp, L, A, rev, BL, M) {
       if (!rows.length) return;
       const ws = XLSX.utils.json_to_sheet(rows), head = Object.keys(rows[0]), rng = XLSX.utils.decode_range(ws['!ref']);
       head.forEach((h, c) => { if (!money.includes(h)) return; for (let r = 1; r <= rng.e.r; r++) { const cell = ws[XLSX.utils.encode_cell({ r, c })]; if (cell && cell.t === 'n') cell.z = '#,##0.00'; } });
-      ws['!cols'] = head.map(h => ({ wch: Math.max(10, h.length + 4, h === 'ชื่อสินค้า' || h === 'ตะกร้า' ? 40 : 0, h === 'หมายเลขคำสั่งซื้อ' ? 22 : 0) }));
+      ws['!cols'] = head.map(h => ({ wch: Math.max(10, h.length + 4, h === 'ชื่อสินค้า' || h === 'ตะกร้า' ? 40 : 0, h === 'หมายเลขคำสั่งซื้อ' ? 26 : 0, h === 'เหตุผล' ? 30 : 0) }));
       XLSX.utils.book_append_sheet(wb, ws, n);
     });
-    XLSX.writeFile(wb, `รายละเอียดออเดอร์_${RANGE.from}_${RANGE.to}.xlsx`);
+    XLSX.writeFile(wb, `รายละเอียดออเดอร์_${RANGE.from}_${RANGE.to}${st === 'all' ? '' : '_' + st}.xlsx`);
   } catch (e) { uiAlert ? uiAlert('ดาวน์โหลดไม่สำเร็จ', { text: e.message, tone: 'bad' }) : alert(e.message); }
   btn.disabled = false; btn.innerHTML = label;
 }
 
-// ===== ต้องส่งวันนี้: ออเดอร์ที่ขนส่งยังไม่รับ (ตามไฟล์คำสั่งซื้อล่าสุด) → สินค้าจริงที่ต้องหยิบ → สต็อกเหลือหลังส่ง · ไว้ให้ทีมนับของ =====
-// ===== ต้องส่งวันนี้: ออเดอร์ที่แพ็กแล้ว (กดจัดเตรียมการจัดส่ง) แบ่ง รอบ 1 / รอบ 2 ตามรอบที่อัปไฟล์ + รวม 2 รอบ (SQL 14) =====
-// รอบ 1 = กดจัดส่งก่อน/ตอนอัปไฟล์รอบแรกของวัน (+ ค้างจากวันก่อน) · รอบ 2 = กดจัดส่งหลังจากนั้น · ที่ขนส่งรับไปแล้ววันนี้ยังนับในรอบของมัน
+// ===== ออเดอร์ที่ต้องส่ง: ออเดอร์ที่แพ็ก (กดจัดเตรียมการจัดส่ง) ของวันที่เลือก (SQL 17) =====
+// แบ่งรอบตามเวลาสั่งซื้อ: รอบ 1 = สั่งก่อนเวลาตัดรอบ (+ ค้างจากวันก่อน) · รอบ 2 = สั่งตั้งแต่เวลาตัดรอบ · เวลาตัดรอบเปลี่ยนได้ที่การ์ด (ทุกคนเห็นเหมือนกัน)
+// ปุ่มกรองสถานะ: ทั้งหมด / รอขนส่งเข้ารับ / ขนส่งรับแล้ว (ตามไฟล์ที่อัปล่าสุด) · เลือกวันที่ย้อนหลังได้ที่แถบบน (TD.day ว่าง = วันนี้)
 // ซ้าย = สินค้าจริง (ไว้นับสต็อก) · ขวา = ตะกร้า / ตัวเลือก (กี่ชุด)
+const TD = { day: null, f: 'all' };
+const TD_F = { all: 'ทั้งหมด', wait: 'รอขนส่งเข้ารับ', out: 'ขนส่งรับแล้ว' };
 async function pageToday(el) {
-  const tok = ROUTE_TOK;
-  const [T, TS, ST, RD, U] = await Promise.all([sel('v_to_ship', false), sel('v_to_ship_sets', false), sel('v_stock', false),
-    DB.select('v_ship_rounds', '*', q => q.order('uploaded_at', { ascending: true })).catch(() => []),
-    DB.select('uploads', 'uploaded_at', q => q.eq('kind', 'orders').order('uploaded_at', { ascending: false }).limit(1)).catch(() => [])]);
+  const tok = ROUTE_TOK, today = ymd(new Date()), day = TD.day && TD.day < today ? TD.day : today, isToday = day === today, p = { p_d: day };
+  // แถบบน: ‹ วันที่ › + กลับวันนี้ (ช่องวันที่ใช้ปฏิทินของเว็บจาก ui.js)
+  const shift = n => { const d = new Date(day + 'T00:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
+  pageActs().innerHTML = `<div class="td-day"><button type="button" class="btn td-nav" id="tdPrev" data-tip="วันก่อนหน้า" aria-label="วันก่อนหน้า">‹</button>
+    <input type="date" id="tdDate" value="${day}" max="${today}" aria-label="เลือกวันที่">
+    <button type="button" class="btn td-nav" id="tdNext" data-tip="วันถัดไป" aria-label="วันถัดไป"${isToday ? ' disabled' : ''}>›</button>${isToday ? '<span class="td-today">วันนี้</span>' : '<button type="button" class="btn" id="tdToday">กลับวันนี้</button>'}</div>`;
+  const goDay = d => { TD.day = !d || d >= today ? null : d; route(true); };
+  document.getElementById('tdPrev').onclick = () => goDay(shift(-1));
+  document.getElementById('tdNext').onclick = () => goDay(shift(1));
+  if (!isToday) document.getElementById('tdToday').onclick = () => goDay(null);
+  const di = document.getElementById('tdDate');
+  di.addEventListener('change', () => { if (di.value && di.value !== day) goDay(di.value); });
+  let SM, IT2, SET, CS, U;
+  try {
+    [SM, IT2, SET, CS, U] = await Promise.all([DB.rpc('ship_day_summary', p), DB.rpc('ship_day_items', p), DB.rpc('ship_day_sets', p),
+      DB.select('app_settings', 'value', q => q.eq('key', 'ship_cutoff')).catch(() => []),
+      DB.select('uploads', 'uploaded_at', q => q.eq('kind', 'orders').order('uploaded_at', { ascending: false }).limit(1)).catch(() => [])]);
+  } catch (e) { if (!stale(tok)) el.innerHTML = `<div class="panel empty-note" style="color:var(--bad)">โหลดไม่สำเร็จ: ${esc(e.message)}<br><small>ถ้ายังไม่ได้รัน sql/17_ship_day.sql ให้รันก่อน</small></div>`; return; }
   if (stale(tok)) return;
-  const ords = rows => new Set(rows.map(r => r.order_id)).size, hmOf = t => new Date(t).toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' });
-  const cur = T.filter(r => +r.round > 0 && !r.stale), old = T.filter(r => r.stale), r1 = cur.filter(r => +r.round === 1), r2 = cur.filter(r => +r.round === 2);
-  const waitO = ords(T.filter(r => +r.round === 0));
-  // รอบอัปไฟล์วันนี้: เวลาอัปล่าสุดของแต่ละรอบ (อัปครั้งที่ 3 ขึ้นไปนับรวมรอบ 2)
-  const rEnd = n => { const x = RD.filter(r => (n === 2 ? +r.round >= 2 : +r.round === n)).pop(); return x ? hmOf(x.uploaded_at) : null; };
-  const r1At = rEnd(1), r2At = rEnd(2), nRound = Math.min(2, Math.max(0, ...RD.map(r => +r.round)));
-  const stock = Object.fromEntries(ST.map(r => [r.sku, r])), by = {};
-  cur.forEach(r => { const x = by[r.item] = by[r.item] || { r1: 0, r2: 0, sh: 0 }; x[+r.round === 1 ? 'r1' : 'r2'] += +r.pcs; if (r.shipped) x.sh += +r.pcs; });
-  // สต็อกก่อนส่ง = สต็อกตอนนี้ + ชิ้นของวันนี้ที่ขนส่งรับไปแล้ว (สต็อกตอนนี้หักไปแล้ว) · เหลือหลังส่ง = สต็อกก่อนส่ง − รวม 2 รอบ
-  const L = Object.entries(by).map(([k, x]) => { const st = stock[k], t = x.r1 + x.r2, before = st && st.counted ? +st.on_hand + x.sh : null; return { k, name: st ? st.name : k, ...x, t, before, after: before == null ? null : before - t }; })
-    .sort((a, b) => b.t - a.t || (a.k < b.k ? -1 : 1));
-  const A = L.reduce((a, x) => ({ r1: a.r1 + x.r1, r2: a.r2 + x.r2, t: a.t + x.t }), { r1: 0, r2: 0, t: 0 });
-  const short = L.filter(x => x.after != null && x.after < 0), noStock = L.filter(x => x.before == null), pre = ords(cur.filter(r => r.pre));
-  const at = U[0] ? new Date(U[0].uploaded_at) : null, fileTxt = at ? dLong(ymd(at)) + ' ' + hmOf(at) : '—';
-  const roundsTxt = [r1At && `รอบ 1 อัป ${r1At}`, r2At && `รอบ 2 อัป ${r2At}`].filter(Boolean).join(' · ');
-  const oldChip = old.length ? `<span class="ui-badge warn has-tip td-old" data-tip="${esc('ออเดอร์ที่ไฟล์เก่าบอกว่ารอขนส่งเข้ารับ แต่ไม่มีในไฟล์ที่อัปวันนี้ สถานะอาจเปลี่ยนแล้ว (ส่งไปแล้ว / ยกเลิก)\nวิธีแก้: export ไฟล์คำสั่งซื้อที่ครอบคลุมวันที่สั่งของออเดอร์เหล่านี้ แล้วอัปอีกครั้ง')}">ค้างจากไฟล์เก่า ${fmt(ords(old))} ออเดอร์ · ไม่นับรวม</span>` : '';
-  const n0 = v => v ? fmt(v) : dash, mob = x => `<small class="td-mob">รอบ 1: ${fmt(x.r1)} · รอบ 2: ${fmt(x.r2)}</small>`;
-  const name = x => (x.name && x.name !== x.k ? `<span class="pn ui-trunc">${esc(x.name)}</span><small class="ui-code">${esc(x.k)}</small>` : `<span class="pn ui-code">${esc(x.k)}</span>`) + mob(x);
-  // ตะกร้า (ชื่อสินค้าใน TikTok) → ตัวเลือกในตะกร้า · ชุด = จำนวนในไฟล์คำสั่งซื้อ
+  const S0 = (Array.isArray(SM) ? SM[0] : SM) || {}, N = k => +S0[k] || 0, hmOf = t => new Date(t).toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' });
+  const cut = (CS[0] && /^\s*([01]?\d|2[0-3])[:.][0-5]\d\s*$/.test(CS[0].value) ? CS[0].value.trim().replace('.', ':').padStart(5, '0') : '13:00');
+  const at = U[0] ? new Date(U[0].uploaded_at) : null, fileTxt = at ? dLong(ymd(at)) + ' ' + hmOf(at) : '—', upToday = at && ymd(at) === today;
+  const dayTxt = isToday ? 'วันนี้' : `วันที่ ${dLong(day)}`;
+  // ค่าแยก รอบ × สถานะ → เลือกตามปุ่มกรอง: all = รอเข้ารับ + รับแล้ว
+  const pick = (w, o) => ({ all: w + o, wait: w, out: o });
+  const L0 = IT2.map(r => { const r1 = pick(+r.r1_wait, +r.r1_out), r2 = pick(+r.r2_wait, +r.r2_out), t = r1.all + r2.all, before = r.counted ? +r.before : null;
+    return { k: r.item, name: r.name, r1, r2, t, before, after: before == null ? null : before - t }; });
+  const tAll = L0.reduce((a, x) => ({ r1: a.r1 + x.r1.all, r2: a.r2 + x.r2.all, t: a.t + x.t }), { r1: 0, r2: 0, t: 0 });
+  const short = L0.filter(x => x.after != null && x.after < 0), noStock = L0.filter(x => x.t && x.before == null);
+  // ตะกร้า → ตัวเลือก · แถวที่ sku ว่าง = ยอดรวมของตะกร้า (นับออเดอร์ไม่ซ้ำ)
   const BK = {};
-  TS.filter(r => +r.round > 0 && !r.stale).forEach(r => { const b = BK[r.basket] = BK[r.basket] || { name: r.basket, o: new Set(), r1: 0, r2: 0, sk: {} };
-    const k = b.sk[r.sku] = b.sk[r.sku] || { sku: r.sku, v: r.variation, o: new Set(), r1: 0, r2: 0 };
-    [b, k].forEach(x => { x.o.add(r.order_id); x[+r.round === 1 ? 'r1' : 'r2'] += +r.sets; }); });
-  const tot = x => x.r1 + x.r2;
-  const BL = Object.values(BK).map(b => ({ ...b, sk: Object.values(b.sk).sort((x, y) => tot(y) - tot(x) || (x.sku < y.sku ? -1 : 1)) })).sort((x, y) => tot(y) - tot(x) || (x.name < y.name ? -1 : 1));
-  const BT = BL.reduce((a, b) => ({ r1: a.r1 + b.r1, r2: a.r2 + b.r2 }), { r1: 0, r2: 0 });
-  const empty = `<div class="empty-note">ยังไม่มีออเดอร์ที่แพ็กวันนี้ ตามไฟล์คำสั่งซื้อที่อัป${RD.length ? 'วันนี้' : ' (วันนี้ยังไม่ได้อัปไฟล์คำสั่งซื้อ)'}</div>`;
-  const r1Tip = `กดจัดส่งก่อนหรือตอนอัปไฟล์รอบแรกของวัน${r1At ? ` (${r1At})` : ''}<br>รวมออเดอร์ค้างจากวันก่อนที่ขนส่งยังไม่รับ`, r2Tip = `กดจัดส่งหลังอัปไฟล์รอบแรก${r1At ? ` (${r1At})` : ''}<br>อัปไฟล์ครั้งที่ 3 ขึ้นไปก็นับรวมในรอบ 2`;
-  const itemTbl = `<div class="wide"><table class="ui-table tbl prod td-tbl" data-no-sort data-no-page><thead><tr><th class="num">#</th><th class="l">สินค้าจริง</th>
-      <th class="num">รอบ 1 ${tip(r1Tip)}</th><th class="num">รอบ 2 ${tip(r2Tip)}</th><th class="num td-sum">รวม ${tip('รอบ 1 + รอบ 2 (ชิ้นจริง ชุดโปรแตกแล้ว)')}</th>
-      <th class="num">สต็อกก่อนส่ง ${tip('สต็อกก่อนแพ็กของวันนี้<br>= ตั้งต้น + รับเข้า − ส่งออกแล้ว (ไม่นับที่ส่งวันนี้)')}</th><th class="num">เหลือหลังส่ง ${tip('สต็อกก่อนส่ง − รวม 2 รอบ<br>= ของบนชั้นที่ควรนับได้ หลังแพ็กครบ')}</th><th class="num print-only">นับได้</th></tr></thead><tbody>
-      ${L.map((x, i) => `<tr><td class="num ui-muted">${i + 1}</td><td class="l">${name(x)}</td><td class="num">${n0(x.r1)}</td><td class="num">${n0(x.r2)}</td><td class="num td-sum"><b>${fmt(x.t)}</b></td>
-        <td class="num">${x.before == null ? `<a href="#stock" class="ui-muted has-tip" data-tip="ยังไม่ได้กรอกสต็อกตั้งต้น · กดเพื่อไปหน้าสต็อก">ยังไม่ตั้ง</a>` : fmt(x.before)}</td>
-        <td class="num">${x.after == null ? dash : x.after < 0 ? `<span class="ui-chip dn">ขาด ${fmt(-x.after)}</span>` : `<b>${fmt(x.after)}</b>`}</td><td class="num print-only"></td></tr>`).join('')}
-      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(L.length)} รายการ</td><td class="num">${fmt(A.r1)}</td><td class="num">${fmt(A.r2)}</td><td class="num td-sum">${fmt(A.t)}</td><td></td><td></td><td class="print-only"></td></tr></tfoot></table></div>`;
-  const nums = x => `<td class="num">${fmt(x.o.size)}</td><td class="num">${n0(x.r1)}</td><td class="num">${n0(x.r2)}</td><td class="num td-sum"><b>${fmt(tot(x))}</b></td>`;
-  const bkTbl = `<div class="wide"><table class="ui-table tbl prod td-bk" data-no-sort data-no-page><thead><tr><th class="num">#</th><th class="l">ตะกร้า / ตัวเลือก ${tip('ตะกร้า = สินค้าที่ลงขายใน TikTok<br>ตะกร้าที่มีหลายตัวเลือก แสดงแต่ละตัวเลือกต่อท้าย (ชื่อจากช่อง Variation · รหัสคือ Seller SKU)')}</th>
+  SET.forEach(r => { const b = BK[r.basket] = BK[r.basket] || { name: r.basket, sk: [] };
+    const x = { sku: r.sku, v: r.variation, o: { all: +r.orders, wait: +r.wait_orders, out: +r.out_orders }, r1: pick(+r.r1_wait, +r.r1_out), r2: pick(+r.r2_wait, +r.r2_out) };
+    if (r.sku == null) Object.assign(b, x, { sku: null }); else b.sk.push(x); });
+  const oldChip = N('stale_orders') ? `<span class="ui-badge warn has-tip td-old" data-tip="${esc('ออเดอร์ที่ไฟล์เก่าบอกว่ายังไม่ส่ง แต่ไม่มีไฟล์ไหนยืนยันตั้งแต่วันนั้น ไม่รู้ว่าตอนนี้ขนส่งรับไปแล้วหรือยัง\nวิธีแก้: ตอน export ไฟล์ เลือกช่วงวันที่ย้อนหลังให้ครอบคลุม เช่น 7 วันล่าสุด แล้วอัปอีกครั้ง')}">ไม่รู้สถานะล่าสุด ${fmt(N('stale_orders'))} ออเดอร์ · ไม่นับรวม</span>` : '';
+  const fCnt = { all: N('orders'), wait: N('wait_orders'), out: N('out_orders') };
+  const fTip = { all: `ทุกออเดอร์ที่แพ็ก${dayTxt}`, wait: 'แพ็กแล้ว ขนส่งยังไม่มารับ (ตามไฟล์ล่าสุด)', out: 'ขนส่งรับไปแล้ว (มี Shipped Time ในไฟล์)' };
+  const r1Tip = `สั่งซื้อก่อน ${cut} น. ของ${dayTxt}<br>รวมออเดอร์ค้างจากวันก่อนที่ขนส่งยังไม่รับ`, r2Tip = `สั่งซื้อตั้งแต่ ${cut} น. ของ${dayTxt}`;
+  el.innerHTML = `<section class="ui-metrics hero td-hero">
+      ${metric('ออเดอร์ที่แพ็ก', fmt(N('orders')), `รอบ 1: ${fmt(N('r1_orders'))} · รอบ 2: ${fmt(N('r2_orders'))}${isToday && N('not_ready') ? ` · ยังไม่เตรียม: ${fmt(N('not_ready'))}` : ''}`, `ออเดอร์ที่กดจัดเตรียมการจัดส่ง${dayTxt} รวมที่ขนส่งรับไปแล้ว<br>รอบ 1 = ${r1Tip}<br>รอบ 2 = ${r2Tip}<br>รอขนส่งเข้ารับ ${fmt(N('wait_orders'))} · ขนส่งรับแล้ว ${fmt(N('out_orders'))}` + (isToday ? '<br>ยังไม่เตรียม = ยังไม่กดจัดเตรียมการจัดส่ง ไม่นับรวม' : '') + (N('pre_orders') ? `<br>ในนี้ Pre-order ${fmt(N('pre_orders'))} ออเดอร์` : ''))}
+      ${metric('ชิ้นที่แพ็ก', fmt(tAll.t), `รอบ 1: ${fmt(tAll.r1)} · รอบ 2: ${fmt(tAll.r2)}`, 'นับเป็นชิ้นจริง ชุดโปรแตกเป็นสินค้าในชุดแล้ว')}
+      ${metric('สต็อกไม่พอ', short.length ? `<span style="color:var(--bad)">${fmt(short.length)}</span>` : '0', short.length ? 'รายการ เหลือหลังส่งติดลบ' : noStock.length ? `พอ · ยังไม่ตั้งสต็อก ${fmt(noStock.length)} รายการ` : 'พอทุกรายการ', 'สต็อกก่อนส่ง − ชิ้นที่แพ็กทั้งหมด ติดลบ<br>นับเฉพาะสินค้าที่ตั้งสต็อกตั้งต้นแล้ว (หน้าสต็อก)')}
+      ${metric('เวลาตัดรอบ', `${cut} น. <button type="button" class="td-cut-btn" id="tdCut">เปลี่ยน</button>`, isToday ? (upToday ? `ไฟล์ล่าสุด วันนี้ ${hmOf(at)}` : '<span style="color:var(--warn)">ยังไม่ได้อัปไฟล์วันนี้</span>') : `ไฟล์ล่าสุด ${fileTxt}`, `ดูจากเวลาที่ลูกค้าสั่งซื้อ: ก่อน ${cut} น. = รอบ 1 · ตั้งแต่ ${cut} น. = รอบ 2<br>เปลี่ยนเวลาได้ที่ปุ่ม "เปลี่ยน" (ทุกคนเห็นเหมือนกัน · ใช้กับวันที่ดูย้อนหลังด้วย)<br>สถานะรอเข้ารับ / รับแล้ว อัปเดตเมื่ออัปไฟล์คำสั่งซื้อใหม่`)}</section>
+    <div class="td-bar"><div class="ui-presets td-f" id="tdF">${Object.keys(TD_F).map(k => `<button type="button" data-f="${k}" aria-pressed="${TD.f === k}" data-tip="${esc(fTip[k])}">${TD_F[k]} <span class="n">${fmt(fCnt[k])}</span></button>`).join('')}</div><span style="flex:1"></span>${oldChip}</div>
+    <div class="td-grid">
+      <section class="panel td-panel td-p-item"><div class="panel-h"><h2>สินค้าจริง · ไว้นับสต็อก ${tip(`แตกออเดอร์ที่แพ็ก${dayTxt}เป็นสินค้าจริง (ชุดโปรแตกเป็นสินค้าในชุดแล้ว)<br>เหลือหลังส่ง = ของบนชั้นที่ควรนับได้ หลังแพ็กครบ (ดูได้เมื่อเลือก "ทั้งหมด")`)}</h2>
+        <span style="flex:1"></span><button type="button" class="btn td-print" data-p="item">พิมพ์ใบนับ</button></div>
+        <div class="print-h" id="tdPhI"></div><div id="tdItem"></div></section>
+      <section class="panel td-panel td-p-basket"><div class="panel-h"><h2>ตะกร้า / ตัวเลือก ${tip('แต่ละตะกร้า / ตัวเลือก แพ็กกี่ชุดในแต่ละรอบ ตามสถานะที่เลือก')}</h2>
+        <span style="flex:1"></span><button type="button" class="btn td-print" data-p="basket">พิมพ์</button></div>
+        <div class="print-h" id="tdPhB"></div><div id="tdBk"></div></section>
+    </div>`;
+  const n0 = v => v ? fmt(v) : dash;
+  const draw = () => {
+    const f = TD.f, all = f === 'all', fl = all ? '' : ` · ${TD_F[f]}`, tt = x => x.r1[f] + x.r2[f];
+    const mob = x => `<small class="td-mob">รอบ 1: ${fmt(x.r1[f])} · รอบ 2: ${fmt(x.r2[f])}</small>`;
+    const name = x => (x.name && x.name !== x.k ? `<span class="pn ui-trunc">${esc(x.name)}</span><small class="ui-code">${esc(x.k)}</small>` : `<span class="pn ui-code">${esc(x.k)}</span>`) + mob(x);
+    const L = L0.filter(x => tt(x)).sort((a, b) => tt(b) - tt(a) || (a.k < b.k ? -1 : 1));
+    const A = L.reduce((a, x) => ({ r1: a.r1 + x.r1[f], r2: a.r2 + x.r2[f] }), { r1: 0, r2: 0 });
+    const BL = Object.values(BK).filter(b => tt(b)).map(b => ({ ...b, sk: b.sk.filter(k => tt(k)).sort((x, y) => tt(y) - tt(x) || (x.sku < y.sku ? -1 : 1)) })).sort((x, y) => tt(y) - tt(x) || (x.name < y.name ? -1 : 1));
+    const B = BL.reduce((a, b) => ({ r1: a.r1 + b.r1[f], r2: a.r2 + b.r2[f] }), { r1: 0, r2: 0 });
+    const empty = `<div class="empty-note">ไม่มีออเดอร์${all ? 'ที่แพ็ก' : `สถานะ "${TD_F[f]}"`}${dayTxt}${isToday && !upToday ? ' (วันนี้ยังไม่ได้อัปไฟล์คำสั่งซื้อ)' : ''}</div>`;
+    document.getElementById('tdItem').innerHTML = !L.length ? empty : `<div class="wide"><table class="ui-table tbl prod td-tbl${all ? '' : ' td-one'}" data-no-sort data-no-page><thead><tr><th class="num">#</th><th class="l">สินค้าจริง</th>
+      <th class="num">รอบ 1 ${tip(r1Tip)}</th><th class="num">รอบ 2 ${tip(r2Tip)}</th><th class="num td-sum">รวม ${tip(`รอบ 1 + รอบ 2 (ชิ้นจริง ชุดโปรแตกแล้ว)${all ? '' : ` · เฉพาะ "${TD_F[f]}"`}`)}</th>${all ? `
+      <th class="num">สต็อกก่อนส่ง ${tip(`สต็อก ณ ต้น${dayTxt} ก่อนแพ็ก<br>= ตั้งต้น + รับเข้า (ถึง${dayTxt}) − ส่งออก (ก่อน${dayTxt})`)}</th><th class="num">เหลือหลังส่ง ${tip('สต็อกก่อนส่ง − รวม<br>= ของบนชั้นที่ควรนับได้ หลังแพ็กครบ')}</th>` : ''}<th class="num print-only">นับได้</th></tr></thead><tbody>
+      ${L.map((x, i) => `<tr><td class="num ui-muted">${i + 1}</td><td class="l">${name(x)}</td><td class="num">${n0(x.r1[f])}</td><td class="num">${n0(x.r2[f])}</td><td class="num td-sum"><b>${fmt(tt(x))}</b></td>${all ? `
+        <td class="num">${x.before == null ? `<a href="#stock" class="ui-muted has-tip" data-tip="ยังไม่ได้กรอกสต็อกตั้งต้น (หรือวันตั้งต้นหลังวันที่เลือก) · กดเพื่อไปหน้าสต็อก">ยังไม่ตั้ง</a>` : fmt(x.before)}</td>
+        <td class="num">${x.after == null ? dash : x.after < 0 ? `<span class="ui-chip dn">ขาด ${fmt(-x.after)}</span>` : `<b>${fmt(x.after)}</b>`}</td>` : ''}<td class="num print-only"></td></tr>`).join('')}
+      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(L.length)} รายการ</td><td class="num">${fmt(A.r1)}</td><td class="num">${fmt(A.r2)}</td><td class="num td-sum">${fmt(A.r1 + A.r2)}</td>${all ? '<td></td><td></td>' : ''}<td class="print-only"></td></tr></tfoot></table></div>`;
+    const nums = x => `<td class="num">${fmt(x.o[f])}</td><td class="num">${n0(x.r1[f])}</td><td class="num">${n0(x.r2[f])}</td><td class="num td-sum"><b>${fmt(tt(x))}</b></td>`;
+    document.getElementById('tdBk').innerHTML = !BL.length ? empty : `<div class="wide"><table class="ui-table tbl prod td-bk" data-no-sort data-no-page><thead><tr><th class="num">#</th><th class="l">ตะกร้า / ตัวเลือก ${tip('ตะกร้า = สินค้าที่ลงขายใน TikTok<br>ตะกร้าที่มีหลายตัวเลือก แสดงแต่ละตัวเลือกต่อท้าย (ชื่อจากช่อง Variation · รหัสคือ Seller SKU)')}</th>
       <th class="num">ออเดอร์</th><th class="num">รอบ 1 ${tip(r1Tip + '<br>นับเป็นชุด (ตะกร้าโปร 1 ชุด = 1)')}</th><th class="num">รอบ 2 ${tip(r2Tip + '<br>นับเป็นชุด (ตะกร้าโปร 1 ชุด = 1)')}</th><th class="num td-sum">รวม ${tip('รอบ 1 + รอบ 2 (ชุด)')}</th></tr></thead><tbody>
       ${BL.map((b, i) => `<tr class="bk-row"><td class="num ui-muted">${i + 1}</td><td class="l"><span class="pn ui-trunc"><b>${esc(b.name)}</b></span>${b.sk.length === 1 ? `<small class="ui-code">${esc(b.sk[0].sku)}</small>` : `<small class="ui-muted">${b.sk.length} ตัวเลือก</small>`}${mob(b)}</td>${nums(b)}</tr>`
         + (b.sk.length > 1 ? b.sk.map(k => `<tr class="bk-sub"><td></td><td class="l"><span class="pn ui-trunc">${esc(k.v || k.sku)}</span>${k.v ? `<small class="ui-code">${esc(k.sku)}</small>` : ''}${mob(k)}</td>${nums(k)}</tr>`).join('') : '')).join('')}
-      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(BL.length)} ตะกร้า</td><td class="num">${fmt(ords(cur))}</td><td class="num">${fmt(BT.r1)}</td><td class="num">${fmt(BT.r2)}</td><td class="num td-sum">${fmt(BT.r1 + BT.r2)}</td></tr></tfoot></table></div>`;
-  el.innerHTML = `<section class="ui-metrics hero td-hero">
-      ${metric('ออเดอร์ที่แพ็กวันนี้', fmt(ords(cur)), `รอบ 1: ${fmt(ords(r1))} · รอบ 2: ${fmt(ords(r2))}${waitO ? ` · ยังไม่เตรียม: ${fmt(waitO)}` : ''}`, 'ออเดอร์ที่กดจัดเตรียมการจัดส่งแล้ว (มี RTS Time) วันนี้ รวมที่ขนส่งรับไปแล้ว<br>' + r1Tip.replace('กดจัดส่ง', 'รอบ 1 = กดจัดส่ง') + '<br>' + r2Tip.replace('กดจัดส่ง', 'รอบ 2 = กดจัดส่ง') + '<br>ยังไม่เตรียม = ยังไม่กดจัดเตรียมการจัดส่ง ไม่นับรวม' + (pre ? `<br>ในนี้ Pre-order ${fmt(pre)} ออเดอร์` : ''))}
-      ${metric('ชิ้นที่แพ็กวันนี้', fmt(A.t), `รอบ 1: ${fmt(A.r1)} · รอบ 2: ${fmt(A.r2)}`, 'นับเป็นชิ้นจริง ชุดโปรแตกเป็นสินค้าในชุดแล้ว')}
-      ${metric('สต็อกไม่พอ', short.length ? `<span style="color:var(--bad)">${fmt(short.length)}</span>` : '0', short.length ? 'รายการ เหลือหลังส่งติดลบ' : noStock.length ? `พอ · ยังไม่ตั้งสต็อก ${fmt(noStock.length)} รายการ` : 'พอทุกรายการ', 'สต็อกก่อนส่ง − รวม 2 รอบ ติดลบ<br>นับเฉพาะสินค้าที่ตั้งสต็อกตั้งต้นแล้ว (หน้าสต็อก)')}
-      ${metric('รอบอัปไฟล์วันนี้', nRound ? `รอบ ${nRound}` : `<span style="color:var(--warn)">ยังไม่อัป</span>`, nRound ? roundsTxt : `อัปล่าสุด ${fileTxt}`, 'นับรอบจากไฟล์คำสั่งซื้อที่อัปวันนี้<br>อัปหลายไฟล์ห่างกันไม่เกิน 30 นาที = รอบเดียวกัน<br>ก่อนนับของแต่ละรอบ: export ไฟล์คำสั่งซื้อจาก Seller Center แล้วอัปที่เมนูอัปโหลด')}</section>
-    ${old.length ? `<div class="td-warn">${oldChip}</div>` : ''}
-    <div class="td-grid">
-      <section class="panel td-panel td-p-item"><div class="panel-h"><h2>สินค้าจริง · ไว้นับสต็อก ${tip('แตกออเดอร์ที่แพ็กวันนี้เป็นสินค้าจริง (ชุดโปรแตกเป็นสินค้าในชุดแล้ว)<br>เหลือหลังส่ง = ของบนชั้นที่ควรนับได้ หลังแพ็กครบ 2 รอบ')}</h2>
-        <span style="flex:1"></span><button type="button" class="btn td-print" data-p="item"${L.length ? '' : ' disabled'}>พิมพ์ใบนับ</button></div>
-        <div class="print-h">ใบนับสินค้า · ${dLong(ymd(new Date()))} · ${fmt(ords(cur))} ออเดอร์ ${fmt(A.t)} ชิ้น (รอบ 1: ${fmt(A.r1)} · รอบ 2: ${fmt(A.r2)})${roundsTxt ? ' · ' + roundsTxt : ''}</div>${L.length ? itemTbl : empty}</section>
-      <section class="panel td-panel td-p-basket"><div class="panel-h"><h2>ตะกร้า / ตัวเลือก ${tip('แต่ละตะกร้า / ตัวเลือก แพ็กกี่ชุดในแต่ละรอบ')}</h2>
-        <span style="flex:1"></span><button type="button" class="btn td-print" data-p="basket"${BL.length ? '' : ' disabled'}>พิมพ์</button></div>
-        <div class="print-h">ตะกร้า / ตัวเลือก · ${dLong(ymd(new Date()))} · ${fmt(ords(cur))} ออเดอร์ ${fmt(BT.r1 + BT.r2)} ชุด (รอบ 1: ${fmt(BT.r1)} · รอบ 2: ${fmt(BT.r2)})${roundsTxt ? ' · ' + roundsTxt : ''}</div>${BL.length ? bkTbl : empty}</section>
-    </div>`;
-  pinSoon();
+      </tbody><tfoot><tr><td></td><td class="l">รวม ${fmt(BL.length)} ตะกร้า</td><td class="num">${fmt(fCnt[f])}</td><td class="num">${fmt(B.r1)}</td><td class="num">${fmt(B.r2)}</td><td class="num td-sum">${fmt(B.r1 + B.r2)}</td></tr></tfoot></table></div>`;
+    document.getElementById('tdPhI').textContent = `ใบนับสินค้า · ${dLong(day)}${fl} · ${fmt(fCnt[f])} ออเดอร์ ${fmt(A.r1 + A.r2)} ชิ้น (รอบ 1: ${fmt(A.r1)} · รอบ 2: ${fmt(A.r2)}) · ตัดรอบ ${cut} · ข้อมูลจากไฟล์ ${fileTxt}`;
+    document.getElementById('tdPhB').textContent = `ตะกร้า / ตัวเลือก · ${dLong(day)}${fl} · ${fmt(fCnt[f])} ออเดอร์ ${fmt(B.r1 + B.r2)} ชุด (รอบ 1: ${fmt(B.r1)} · รอบ 2: ${fmt(B.r2)}) · ตัดรอบ ${cut} · ข้อมูลจากไฟล์ ${fileTxt}`;
+    el.querySelectorAll('.td-print').forEach(b => { b.disabled = !(b.dataset.p === 'item' ? L.length : BL.length); });
+    document.querySelectorAll('#tdF button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === f));
+    pinSoon();
+  };
+  document.querySelectorAll('#tdF button').forEach(b => b.onclick = () => { TD.f = b.dataset.f; draw(); });
+  draw();
+  // เปลี่ยนเวลาตัดรอบ (เก็บในฐานข้อมูล ทุกคนเห็นเหมือนกัน)
+  document.getElementById('tdCut').onclick = async () => {
+    const v = await uiPrompt('เปลี่ยนเวลาตัดรอบ', { text: `ลูกค้าสั่งซื้อก่อนเวลานี้ = รอบ 1 · ตั้งแต่เวลานี้ = รอบ 2\nใส่แบบ 24 ชั่วโมง เช่น 13:00 หรือ 13:30`, value: cut, ok: 'บันทึก' });
+    if (v == null) return;
+    const m = String(v).trim().match(/^([01]?\d|2[0-3])[:.]([0-5]\d)$/);
+    if (!m) return uiAlert('เวลาไม่ถูกต้อง', { text: 'ใส่แบบ 24 ชั่วโมง เช่น 13:00 หรือ 13:30', tone: 'bad' });
+    const val = `${m[1].padStart(2, '0')}:${m[2]}`;
+    try { await DB.upsert('app_settings', [{ key: 'ship_cutoff', value: val, updated_at: new Date().toISOString() }], 'key'); clearCache(); route(true); }
+    catch (e) { uiAlert('บันทึกไม่สำเร็จ', { text: e.message, tone: 'bad' }); }
+  };
   // พิมพ์ทีละตาราง: ตารางที่ไม่ได้กดพิมพ์จะถูกซ่อนตอนพิมพ์
   el.querySelectorAll('.td-print').forEach(btn => btn.onclick = () => { document.body.dataset.print = btn.dataset.p; window.print(); });
   window.onafterprint = () => { delete document.body.dataset.print; };
@@ -576,14 +643,14 @@ async function route(quiet) {
   const id = (location.hash || '#today').slice(1), pg = PAGES.find(p => p[0] === id) || PAGES[0];
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.p === pg[0]));
   document.getElementById('pageTitle').textContent = pg[1]; document.getElementById('pageSub').textContent = PAGE_SUB[pg[0]] || '';
-  document.getElementById('range').style.visibility = ['today', 'stock', 'upload'].includes(pg[0]) ? 'hidden' : 'visible';
+  document.getElementById('range').style.display = ['today', 'stock', 'upload'].includes(pg[0]) ? 'none' : '';   // ซ่อนแบบไม่กินที่ (จอ ≤1440 หน้าออเดอร์ที่ต้องส่งจะไม่ขึ้นบรรทัดใหม่)
   const el = document.getElementById('content'); if (!quiet) el.innerHTML = pg[0] === 'upload' ? '' : SKEL;
   try { await ({ today: pageToday, overview: pageOverview, creators: pageCreators, products: pageProducts, items: pageItems, stock: pageStock, money: pageMoney, upload: pageUpload })[pg[0]](el); if (stale(tok)) return; limitRows(el); if (window.UI && UI.fit) UI.fit(); if (quiet) scrollTo(0, keepY); pinSoon();
     if (PREFETCHED !== RANGE.from + RANGE.to) { PREFETCHED = RANGE.from + RANGE.to; prefetch(); } }
   catch (e) { if (!stale(tok)) el.innerHTML = `<div class="panel empty-note" style="color:var(--bad)">โหลดไม่สำเร็จ: ${esc(e.message)}</div>`; }
 }
 // ===== เมนูซ้าย + แถบบน แบบ Deesay: โลโก้ + ชื่อรอง + ปุ่มย่อเมนู · การ์ดสถานะข้อมูลท้ายเมนู · ปุ่ม Updated ข้างชื่อหน้า =====
-const PAGE_SUB = { today: 'ออเดอร์ที่แพ็กวันนี้ แบ่งรอบ 1 / รอบ 2 · สินค้า · สต็อกเหลือหลังส่ง', overview: 'ยอดขาย = ออเดอร์ที่ส่งสำเร็จ · นับตามวันที่สั่งซื้อ', creators: 'ยอดขายผ่าน Creator · ส่งสำเร็จ · กดชื่อเพื่อดูรายละเอียด', products: 'ของที่ออกจากคลัง · นับตามวันที่ส่ง',
+const PAGE_SUB = { today: 'ออเดอร์ที่แพ็กแต่ละวัน แบ่งรอบตามเวลาสั่งซื้อ · กรองสถานะ · ดูย้อนหลังได้', overview: 'ยอดขาย = ออเดอร์ที่ส่งสำเร็จ · นับตามวันที่สั่งซื้อ', creators: 'ยอดขายผ่าน Creator · ส่งสำเร็จ · กดชื่อเพื่อดูรายละเอียด', products: 'ของที่ออกจากคลัง · นับตามวันที่ส่ง',
   items: 'ยอดแยกรายสินค้า + เงินที่ได้รับจริง · สำหรับบัญชี', stock: 'คงเหลือ = ตั้งต้น + รับเข้า − ส่งออก · ราคา RSP', money: 'ตามรายงานรับเงิน · นับตามวันที่เงินเข้า', upload: 'ไฟล์คำสั่งซื้อ + รายงานรับเงิน จาก TikTok Seller Center' };
 const APP_NAME = (window.APP && APP.NAME) || 'ระบบวิเคราะห์ยอดขาย', APP_SUB = (window.APP && APP.SUBTITLE) || 'Sales & Marketing';
 document.title = APP_NAME;
