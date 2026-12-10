@@ -127,6 +127,10 @@ function sel(view, ranged = true, range = RANGE) {
   const p = IDB.get(k).then(saved => { if (saved === undefined) return pull(k, view, ranged, rng); refresh(k, view, ranged, rng, Promise.resolve(saved)); return saved; });
   CACHE.set(k, { p, t: Date.now() }); p.catch(() => CACHE.delete(k)); return p;
 }
+function selFresh(view, ranged = true, range = RANGE) {   // ข้อมูลที่หลายคนกรอก (หน้าสต็อก): ดึงจากฐานข้อมูลทุกครั้งที่เปิด ไม่ใช้ของที่จำไว้
+  const rng = { ...range }, k = ckey(view, ranged, rng), p = pull(k, view, ranged, rng);
+  CACHE.set(k, { p, t: Date.now() }); p.catch(() => CACHE.delete(k)); return p;
+}
 function clearCache() { CACHE.clear(); IDB.clear(); }
 let REDRAW_T = 0;
 function redrawSoon() {   // ข้อมูลใหม่มาถึง → วาดหน้าปัจจุบันใหม่แบบเงียบ (ข้ามถ้ากำลังเปิดกล่อง / กรอกข้อมูลค้างอยู่)
@@ -579,7 +583,7 @@ async function pageToday(el) {
 // ===== สต็อก + ราคา RSP: รายการสินค้าจริงทุกตัวที่เคยขาย (ดึงให้เอง) · กรอกชื่อ / RSP / สต็อกตั้งต้นในตาราง · บันทึกรับเข้า =====
 async function pageStock(el) {
   const tok = ROUTE_TOK;
-  const rows = await sel('v_stock', false), today = ymd(new Date());
+  const rows = await selFresh('v_stock', false), today = ymd(new Date());
   if (stale(tok)) return;
   const noRsp = rows.filter(r => !(+r.rsp > 0)).length, notCounted = rows.filter(r => !r.counted).length, low = rows.filter(r => r.days_left != null && +r.days_left < +r.min_days).length;
   const num = v => v == null || v === '' ? '' : +v;
@@ -690,8 +694,18 @@ async function loadFreshness(force) {
   // ระหว่างฐานข้อมูลคำนวณตัวเลขใหม่ (cron ทุก 1 นาที): เช็คซ้ำทุก 15 วินาที · เสร็จแล้วล้างแคชและวาดหน้าปัจจุบันใหม่ให้เอง
   clearTimeout(loadFreshness.t);
   if (FRESH.ref && FRESH.ref.pending) loadFreshness.t = setTimeout(() => loadFreshness(true), 15000);
-  else if (was) { clearCache(); route(true); }
+  else if (was) { clearCache(); redrawSoon(); }   // ไม่วาดทับถ้ากำลังกรอกข้อมูลค้างอยู่
 }
+// มีคนอื่นบันทึก / อัปโหลด (บัญชีอื่น เครื่องอื่น): เช็คทุก 1 นาที และทุกครั้งที่กลับมาที่แท็บนี้ → เจอข้อมูลใหม่ ล้างของที่จำไว้แล้ววาดหน้าใหม่เอง
+async function pollChanges() {
+  if (document.hidden || !FRESH) return;
+  const before = FRESH.ref ? FRESH.ref.changed_at : null;
+  await loadFreshness(true).catch(() => {});
+  const after = FRESH && FRESH.ref ? FRESH.ref.changed_at : null;
+  if (after && before && new Date(after) > new Date(before)) { clearCache(); redrawSoon(); }
+}
+setInterval(pollChanges, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChanges(); });
 // รอจนตัวเลขทุกหน้าอัปเดตเสร็จ (ใช้หลังอัปโหลด) · คืนค่า true = เสร็จ หรือข้อความบอกปัญหา
 async function waitSales(onTick) {
   const t0 = Date.now();
